@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Iterable, Protocol
 from urllib.parse import urlparse
 
-from .paper_wallet import is_current_wallet
+from .paper_wallet import epoch_start_date, is_current_wallet
 
 KST = timezone(timedelta(hours=9))
 STATIC_DIR = Path(__file__).with_name("dashboard_static")
@@ -76,6 +76,8 @@ def dashboard_payload(
     live_orders: list[dict[str, Any]] = []
     kill_switch: dict[str, Any] | None = None
     account_guard: dict[str, Any] | None = None
+    # Paper equity rows carry no epoch; hide totals recorded before the current one.
+    paper_since = epoch_start_date(wallet_epoch)
 
     for item in rows:
         key = str(item.get("pk", ""))
@@ -97,7 +99,8 @@ def dashboard_payload(
             if mode in equity_history:
                 recorded_at = item.get("recorded_at") or key.rsplit("#", 1)[-1]
                 total_assets = _integer(item.get("total_assets"))
-                if recorded_at and total_assets > 0:
+                earlier_epoch = mode == "PAPER" and paper_since and str(recorded_at)[:10] < paper_since
+                if recorded_at and total_assets > 0 and not earlier_epoch:
                     equity_history[mode].append({
                         "recorded_at": recorded_at,
                         "total_assets": total_assets,

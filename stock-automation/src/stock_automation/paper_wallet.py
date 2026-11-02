@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import date
 
 WALLET_EPOCH_ENV = "PAPER_WALLET_EPOCH"
 _EPOCH_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,40}")
@@ -55,6 +56,21 @@ def is_current_wallet(key: str, *, epoch: str | None = None) -> bool:
         return True
     value = wallet_epoch(epoch)
     return name == (f"{base}#{value}" if value else base)
+
+
+def epoch_start_date(epoch: str | None = None) -> str | None:
+    """The ``YYYY-MM-DD`` an epoch named ``...-YYYYMMDD`` starts, else ``None``.
+
+    Daily equity rows carry no epoch, so the dashboard uses this date to hide the
+    totals of an earlier starting cash.
+    """
+    match = re.fullmatch(r".*-(\d{4})(\d{2})(\d{2})", wallet_epoch(epoch))
+    if not match:
+        return None
+    try:
+        return date(*map(int, match.groups())).isoformat()
+    except ValueError:
+        return None
 
 
 def stored_wallet_key(item: dict, legacy_key: str) -> str:

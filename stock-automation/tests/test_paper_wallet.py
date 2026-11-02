@@ -13,7 +13,9 @@ from stock_automation.day_trade import DayTradeConfig, DayTradeEngine
 from stock_automation.engine import ClosingBetEngine
 from stock_automation.medium_term import MediumTermConfig, MediumTermEngine, confirm_medium_term_entry
 from stock_automation.models import DecisionType, Session
-from stock_automation.paper_wallet import is_current_wallet, stored_wallet_key, wallet_epoch, wallet_key
+from stock_automation.paper_wallet import (
+    epoch_start_date, is_current_wallet, stored_wallet_key, wallet_epoch, wallet_key,
+)
 from test_day_trade import quote as day_trade_quote, snapshot as day_trade_snapshot
 from test_engine import quote, snapshot
 from test_medium_term import snapshot as medium_snapshot
@@ -65,6 +67,13 @@ class WalletKeyTests(unittest.TestCase):
             wallet_key("SWING")
         with self.assertRaises(ValueError):
             wallet_key("CLOSING_BET", "KRX_1530")
+
+    def test_epoch_start_date_comes_only_from_a_trailing_valid_date(self):
+        self.assertEqual(epoch_start_date("200K-20261103"), "2026-11-03")
+        for epoch in ("", "TEST", "200K-20261340", "20261103", "200K-2026110"):
+            self.assertIsNone(epoch_start_date(epoch), epoch)
+        with patch.dict(os.environ, {"PAPER_WALLET_EPOCH": "200K-20261103"}):
+            self.assertEqual(epoch_start_date(), "2026-11-03")
 
     def test_open_position_keeps_the_wallet_it_was_paid_from(self):
         legacy = "WALLET#CLOSING_BET#KRX_1520"

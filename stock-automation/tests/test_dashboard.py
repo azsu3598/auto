@@ -260,6 +260,23 @@ class DashboardTests(unittest.TestCase):
         # The closing-bet limit of the 200,000 KRW principal (StrategyConfig.max_daily_loss).
         self.assertIn({"label": "일손실 한도", "state": "safe", "detail": "3,300원"}, current["safety"])
 
+    def test_wallet_epoch_hides_paper_equity_of_the_earlier_starting_cash(self):
+        rows = [
+            {"pk": "EQUITY#PAPER#2026-10-30", "mode": "PAPER", "recorded_at": "2026-10-30T15:50:00+09:00",
+             "total_assets": 600_000},
+            {"pk": "EQUITY#PAPER#2026-11-03", "mode": "PAPER", "recorded_at": "2026-11-03T15:50:00+09:00",
+             "total_assets": 200_000},
+            {"pk": "EQUITY#LIVE#2026-10-30", "mode": "LIVE", "recorded_at": "2026-10-30T15:50:00+09:00",
+             "total_assets": 150_000},
+        ]
+        now = datetime(2026, 11, 3, 16, 0, tzinfo=KST)
+        current = dashboard_payload(rows, now=now, wallet_epoch="200K-20261103")["equity_history"]
+        self.assertEqual([r["total_assets"] for r in current["PAPER"]], [200_000])
+        self.assertEqual([r["total_assets"] for r in current["LIVE"]], [150_000])
+        for epoch in ("", "TEST"):  # no epoch or no date in it: the full history stays
+            history = dashboard_payload(rows, now=now, wallet_epoch=epoch)["equity_history"]
+            self.assertEqual([r["total_assets"] for r in history["PAPER"]], [600_000, 200_000])
+
     def test_decodes_dynamodb_and_loads_fixture(self):
         decoded = _decode_item({
             "pk": {"S": "WALLET#TEST"},

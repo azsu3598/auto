@@ -287,6 +287,15 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-02 15:10 KST — PC-C / Claude → PC-D / 대시보드 일별 총자산을 현재 epoch부터만 표시(웹 전용)
+
+- 사용자 지적: 웹 대시보드 일별 총금액 추이가 계속 60만 원. 원인: `EQUITY#PAPER#<날짜>` 행에는 epoch가 없어 `is_current_wallet` 필터가 적용되지 않음(86c9ffd 범위 밖). 11/03 15:50부터 20만 원 행이 생기면 60만→20만 급락처럼 보인다.
+- 수정: `paper_wallet.epoch_start_date()`(epoch 끝 `-YYYYMMDD`가 유효 날짜일 때만 그 날짜), `dashboard_payload`가 PAPER 총자산 행 중 그 날짜 이전을 숨김(LIVE 행·epoch 없음·날짜 없는 epoch는 그대로). DynamoDB 행은 삭제하지 않는다. 앱 이미지·batch 계획·예약 불변(웹 Lambda만 반영 대상).
+- 테스트: `test_dashboard.test_wallet_epoch_hides_paper_equity_of_the_earlier_starting_cash`, `test_paper_wallet.test_epoch_start_date_comes_only_from_a_trailing_valid_date`. 전체 517개 OK(skip 2), `compileall`·`git diff --check` 통과.
+- 반영 준비: 패키지 `runtime/paper-web-package-20261102b`(Lambda 2파일 변경, 정적 파일 변경 없음), 관리자 스크립트 `runtime/paper_web_equity_admin.py`(생성기 `make_web_admin_20261102b.py`, `ApiCodeKey`만 교체·코드 해시 확인). **관리자 실행 대기.**
+- 참고: 저장소 `dashboard.py`·`paper_wallet.py`는 이제 ECR 앱 이미지(`96f70bb`)와 다르다. 앱 실행에는 영향 없고 다음 이미지 빌드 때 포함된다.
+- 실거래 상태: 변경 없음.
+
 ### 2026-11-02 14:50 KST — PC-C / Claude → PC-D / 실거래 사전 승인 검증 계획 코드(실주문 없음, PC-D 검토 요청)
 
 - 사용자 승인("사전 승인 기능 개발 진행"): 평일 저녁에만 작업 가능하므로 R1~R3를 전날 저녁 승인 → 장중 단발 실행으로 바꾸는 코드를 PC-C에서 작성. **안전장치 설계 변경이므로 PC-D 검토 필수.**
@@ -322,15 +331,6 @@ python -m compileall -q src tests
 - 일정: 11/03 09:45 GATE → 15:20 진입 판단 … 11/09 진입, 11/10 09:40 마지막 보고. 첫 GATE는 parent(v3 4회차) 완료·STOP·차단 기록 규칙을 실제로 다시 검사한다.
 - 남음: ⑤ 웹 대시보드 스택 `PaperWalletEpoch`(미반영이면 대시보드가 60만·20만 지갑 합산 표시, 운용 영향 없음) ⑥ control Lambda 갱신 여부 미판단(이번 배포에 미포함) ⑦ PC-D: `tools/paper_operations.py`·`tools/paper_batch_checks.py`의 v2 고정 → v3·새 계획 지원과 테스트, 작업지시서 2-3 stop 절차 정정 ⑧ 새 이미지 취약점 스캔 미실행. `status` 도구가 새 batch를 못 읽으므로 당분간 텔레그램과 위 읽기 스크립트로 확인.
 - 실거래 상태: 변경 없음. LIVE_ORDER_ENABLED·kill switch·실계좌 Secret·실주문 없음. 코드 변경 없음(runtime 도구만, Git 제외).
-
-### 2026-11-02 12:40 KST — PC-C / Claude → PC-C / 20만 원 새 운용 배포 중간 상태(사용자 외출로 중단)
-
-- 완료 ① 이미지: `main` `96f70bb`를 `--provenance=false`로 빌드, 작업 계정으로 ECR 게시(push exit 0), digest 재다운로드·rootfs·소스 41개·CLI 확인. 증거 `runtime/ecr-paper-20261102-result.json`(도구 `runtime/upload_ecr_paper_20261102.py`). **취약점 스캔(grype) 미실행.**
-- 완료 ② 앱 스택: 배포 템플릿과 저장소 `cloudformation.yaml` 차이는 20만 원 전환분뿐(읽기 비교 `runtime/review_app_template_20261102.py`). 변경 세트 = TaskDefinition 교체 + SchedulerRole·예약 11개 대상 참조만, 실행 후 `UPDATE_COMPLETE`. 새 작업 정의 리비전 6: 새 이미지, `STARTING_CASH=200000`, `PAPER_WALLET_EPOCH=200K-20261103`, demo, `LIVE_ORDER_ENABLED=0`, 비루트·읽기 전용. Core/NXT 예약·공인 IP DISABLED 유지. 증거 `runtime/paper-app-200k-update-20261102.json`.
-- 완료 ③ 계획(로컬·AWS 읽기만): `runtime/prepare_paper_batch_20261102.py` → `paper-batch-plan-20261102-200k.json`·`paper-batch-console-20261102-200k.yaml`(51,319B, 인라인 한도 초과라 **관리자 콘솔 파일 업로드** 필요)·`paper-batch-immutable-plan-20261102-200k.json`. parent `stopped_batch_session` v3 index 3(S3 저장 계획 해시 일치 확인), 진입 11/03·04·05·06·09, 청산 마지막 11/10. 오프라인 검사 PASS·cfn-lint 0(`runtime/check_paper_batch_20261102.py`; 저장소 `paper_batch_checks.py`·`paper_operations.py`는 스택 이름 v2 고정이라 메모리에서만 대체).
-- 남음 ④ 관리자: v3 스택을 위 콘솔 템플릿으로 갱신(`PilotState` DISABLED) → 관리자 검토 스크립트(10/23 `paper_batch_v3_admin.py` 방식, 새 payload로 생성 필요)로 계획 등록·`DEPLOYMENT_CHECK` → `--arm`. 관리자 스크립트는 첫 진입일 09:35 전에만 동작. **11/03 09:35 전에 끝나지 않으면 진입일을 미룬 계획을 다시 만든다**(사용자는 11/03 09~14시 작업 불가). ⑤ 웹 대시보드 `PaperWalletEpoch`(운용 시작과 무관, 나중에). ⑥ control Lambda 갱신 여부 판단.
-- 현재 AWS 상태: v3 STOP 저장, v3 예약은 켜진 채(오늘 14:40부터 `BATCH_MANUALLY_STOPPED` 차단 알림 예상). 앱 스택은 20만 원 설정이나 정기 예약 모두 OFF라 실행 없음. 실거래 변경·실제 주문 없음.
-- 미커밋: 이 문서·보관 파일. 저장소 도구(`paper_operations.py`·`paper_batch_checks.py`)의 v3 미지원은 PC-D 수정 대상.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 
