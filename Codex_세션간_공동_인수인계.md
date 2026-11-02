@@ -287,6 +287,12 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-02 15:00 KST — PC-C / Claude → PC-D / 웹 대시보드 epoch 반영 완료, 실주문 검증 시간 제약
+
+- 사용자가 관리자 CloudShell에서 `runtime/paper_web_200k_admin.py` 실행: `WEB_STACK_STATUS=UPDATE_COMPLETE`, `WEB_EPOCH_UPDATED`. 작업 계정 재조회: 스택 `UPDATE_COMPLETE`, Lambda 코드 해시 = 새 패키지, `PAPER_WALLET_EPOCH=200K-20261103`, `LIVE_ORDER_ENABLED=0`. 정적 파일 변경 없음(재게시 안 함).
+- **사용자 제약(실거래 준비에 중요):** 평일에는 퇴근 후 저녁에만 작업 가능. 증권사 검증 계획 R1~R3(정규장 1주 주문·취소)를 사람이 장중에 승인·실행하는 현재 방식은 불가. PC-C 권장안: 전날 저녁 범위를 좁힌 사전 승인(종목·1주·가격 상한·실행 시각·주문 수) → 다음 날 장중 AWS 단발 실행 → 저녁 결과 확인. 현재 코드의 승인 유효 300초 구조를 바꾸는 **안전장치 설계 변경**이라 PC-D 설계·테스트와 사용자 별도 승인 필요. NXT 애프터마켓은 KRX 경로를 검증하지 못하고 NXT 주문 금지 규칙과 충돌해 비권장. 사용자 결정 미정, 11/10 판정 전까지.
+- 실거래 상태: 변경 없음, 실제 주문 없음.
+
 ### 2026-11-02 14:40 KST — PC-C / Claude → PC-D / 운영 도구 v3 지원·이미지 스캔·웹 대시보드 준비
 
 - 사용자 요청 "다 진행": 아래 14:00 기록의 남은 ⑤~⑧.
@@ -325,29 +331,6 @@ python -m compileall -q src tests
 - 사용자 추가 승인(11/02, "3가지 승인"): ① 앱 스택 `StartingCash` 등 200000·`PaperWalletEpoch=200K-20261103` ② 웹 대시보드 스택 같은 `PaperWalletEpoch` ③ 새 batch 계획 `starting_cash "200000"`·`wallet_epoch`. 10/28 사전 승인 4개와 합쳐 이번 전환 범위.
 - 일정: 사용자 결정으로 오늘 배포, 첫 진입 11/03 목표. `stopped_batch_session`은 첫 진입일을 뒤로 미룰 수 있으므로 막히면 날짜만 바꾼 새 계획으로 다시 준비한다.
 - 변경 파일: 이 문서. 코드 변경 없음. 실거래 상태: 변경 없음, 실제 주문 없음.
-
-### 2026-10-29 16:05 KST — PC-D / Claude → PC-C / 모의 원금 20만 원 전환 구현(main `86c9ffd`·`f322eb6`, 브랜치 `834516d`·`de6a215`)
-
-- 요청: `docs/프로그램 설계/2026-10-29_모의원금_20만원_전환명세.md` 구현. main 먼저 커밋 후 `feature/closing-v0.4`(`c160fc6` 위, `D:/Test-logic-v04`)에 cherry-pick. AWS 배포·스택 변경 금지.
-- 시작 상태: main 작업 트리에 이 명세의 **미완성 구현이 미커밋으로 이미 있었다**(`paper_wallet.py`·`aws_runtime.py`·`config.py` 등 14개, 작성 세션 기록 없음). 삭제하지 않고 검토해 이어서 완성했다. 당시 빠진 것: 테스트 갱신(배치 `wallet(plan)` 오류 2, 백테스트 기대값 2), JSON 템플릿 3개 재생성, 배치 상태의 epoch 지갑, 대시보드 Lambda epoch, 명세 테스트.
-- 구현(main):
-  - 시작 금액 기본값 200000: `aws_runtime.py`(STARTING_CASH 2곳·MEDIUM·DAY_TRADE), `infra/cloudformation.yaml`, 빌더로 재생성한 `paper-worker-verification.yaml`·`paper-one-session-pilot.yaml`·`paper-five-session-batch.yaml`(스크래치에 생성 → diff 검토 → 반영, 저장본 = 빌더 출력 확인).
-  - 손실 한도: `StrategyConfig.max_daily_loss` 3,300, `DayTradeConfig.maximum_position_loss` 2,700, `MediumTermConfig.maximum_position_loss` 6,700. `learning.py`는 이 값을 조정하지 않음(점수·종가강도·거래량·상승률·MA5 거리만). 배분 비율·하드 필터·점수식·`rule_version`·`LIVE_*` 변경 없음.
-  - `src/stock_automation/paper_wallet.py`(신규, 표준 라이브러리만): `wallet_key()` 하나로 모든 지갑 키 생성, `PAPER_WALLET_EPOCH`가 있으면 `#<epoch>`(1~40자 영숫자·`_`·`-`, 그 외 ValueError). 진입·청산·중기·단타·`tools/paper_operations.py`가 이 함수를 쓴다.
-  - 포지션(`OPEN#CLOSING_BET#*`, `OPEN#MEDIUM_TERM`, `OPEN#DAY_TRADE`)에 `wallet_key` 저장, 청산은 저장된 키로. 키 없는 기존 포지션은 epoch 없는 옛 키.
-  - `is_current_wallet()`: 대시보드·15:50 총자산은 현재 epoch의 모의 지갑만 합산. 모의 전략 키가 아닌 `WALLET#LIVE…`·`WALLET#TEST` 등은 숨기지 않음.
-  - `PaperWalletEpoch` 파라미터(기본 빈 값, `[A-Za-z0-9_-]{0,40}`) → 컨테이너 `PAPER_WALLET_EPOCH`: 앱·worker·pilot·batch 템플릿. **명세 외 추가:** `paper-web-dashboard.yaml`(빌더 `build_web_dashboard_template.py`)의 Lambda 환경변수에도 추가하고 `package_web_dashboard.py`가 `paper_wallet.py`를 포함. 이게 없으면 웹 대시보드가 60만·20만 지갑을 합산한다.
-  - `infra/paper_pilot.py`·`paper_batch.py`(미완성 구현에 있던 것 유지·검토): 승인 자본을 `600000`/epoch 없음, `200000`/epoch 필수 두 쌍만 허용. 배치 지갑 검사는 epoch가 있으면 그 epoch 지갑만 본다(옛 지갑은 이력으로 둠). 20만 원 배치 계획에는 `starting_cash: "200000"`과 `wallet_epoch`가 필요하다.
-  - `tools/paper_operations.py`: 파일럿·배치 `status`가 계획 `parameters.PaperWalletEpoch`의 지갑을 읽고 `wallet_key`를 출력(읽기만).
-  - 대시보드 안전 표시 "일손실 한도" 10,000원 → 3,300원(`f322eb6`). `README.md` 한도·epoch 설명 갱신.
-- 테스트(명세 7개 대응): 1 `test_aws_runtime.test_wallet_epoch_creates_new_200k_wallet_and_keeps_the_old_one`, 2 `test_paper_wallet.test_without_epoch_every_key_is_the_original_one`, 3 `test_aws_runtime.test_exit_returns_cash_to_the_wallet_that_paid_for_the_entry`(종가·중기, 청산 시점 epoch가 달라도 저장 키 사용), 4 `test_paper_wallet.test_closing_bet_with_200k`(+브랜치 `test_conditional_closing_bet_with_200k`: 손실 ≤ 1,650·투자 ≤ 40,000), 5 `test_day_trade_and_medium_term_with_200k`, 6 `test_dashboard.test_wallet_epoch_shows_only_the_current_paper_wallets`·`test_paper_operations.test_status_reads_the_wallet_of_the_stack_epoch`, 7 `test_paper_wallet.test_starting_cash_defaults_are_200k_and_epoch_is_passed_to_the_worker`. 추가: epoch 형식·비모의 키, 한도 상수, 총자산 epoch 합산, 배치 20만 자본 쌍·epoch 지갑 검사, aws_runtime 기본값.
-- **기대값 변경:** main `test_backtest` 2건(순손익 7,500→1,900, −11,000→−3,000; 3,300원 한도로 3주). `test_paper_batch` 2건은 `wallet()` → `wallet(plan)` 호출만. 브랜치 `test_engine` 5건: v0.4 큰 ATR 수량 8→2·한도 3,300, v0.5 FULL `max_loss` 10,000→3,300·수량 11→3, CONDITIONAL 5,000→1,650(2건, notes 문구 포함), CONDITIONAL 0주 사례는 148,000원·현금 60만 → 50,000원·현금 20만(정식 3,300원으로는 148,000원 종목이 0주가 되어 원래 의도 유지 불가). 브랜치 README 등급 표 한도 3,300/1,650원.
-- 브랜치 cherry-pick 충돌 1곳: `aws_runtime._run_worker`의 champion 처리. 브랜치의 `champion_matches_code` 검사를 유지하고 지갑 키만 `paper_wallet_key`로 해결.
-- 전체 테스트(PC-D 이번 실행, `stock-automation`, `PYTHONPATH=src`, `unittest discover -s tests`): main **433개, 실패 2·오류 7·skip 2**, 브랜치 **468개, 실패 2·오류 7·skip 2**. 9건 모두 `boto3`/`botocore`/`truststore` 없음(HEAD 기준선과 같은 9건, 새 실패 0). 양쪽 `compileall -q src tests tools infra` 통과, `git diff --check` 통과.
-- 미실행: PC-C 전체 테스트(boto3 계열 `test_worker_verifier`·`test_paper_control`·`test_runtime_safety`·`test_scheduled_execution`). `tools/validate_paper_infrastructure.py`(PC-D에 `cfnlint` 없음). worker 템플릿 일치는 `test_worker_verifier` 대신 빌더 출력과 직접 비교로 확인.
-- 남은 위험: 전환 시 열린 옛 포지션이 있으면 15:50 총자산은 옛 지갑 현금을 빼고 그 포지션 평가액은 더한다(명세대로 열린 포지션 0에서 전환). 웹 대시보드 스택에도 같은 `PaperWalletEpoch`를 넣어야 한다. 대화 추천 규칙(`AGENTS.md` 12절 일손실 약 10,000원)은 바꾸지 않음.
-- 실거래 상태: 변경 없음. `LIVE_*`·비상정지·실계좌 Secret·실제 주문 없음. AWS 호출·배포·스택 변경·이미지 빌드 없음. push 안 함(사용자가 직접).
-- 다음: PC-C에서 main·브랜치 전체 테스트(boto3 포함)와 `validate_paper_infrastructure.py`. 11/03 전 사용자 승인 후 이미지 빌드, 앱·배치·웹 스택에 `StartingCash` 등 200000·`PaperWalletEpoch=200K-20261103`, 배치 계획 `starting_cash "200000"`·`wallet_epoch`. 반영 전 열린 모의 포지션 0 확인.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 
