@@ -11,7 +11,10 @@ WORKSPACE=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(WORKSPACE/'stock-automation/src'))
 from stock_automation.paper_wallet import wallet_key  # noqa: E402
 DEFAULT_PLAN=WORKSPACE/'runtime/paper-pilot-plan-20261022-final.json'
-BATCH_PLAN=WORKSPACE/'runtime/paper-batch-plan-20261022-reviewed4.json'
+# The current armed batch; --batch-plan selects another. v2 was the 10/22 run,
+# v3 the administrator-created follow-on that the 11/03 200K run updated in place.
+BATCH_PLAN=WORKSPACE/'runtime/paper-batch-plan-20261102-200k.json'
+BATCH_STACKS=('stock-automation-paper-batch-v2','stock-automation-paper-batch-v3')
 KEEP_CLEANUP={'STOP_PM','STOP_AM','REPORT_PM','REPORT_AM','FALLBACK_PM','FALLBACK_AM'}
 
 
@@ -99,7 +102,7 @@ class BatchOperations:
     """Read the bounded continuation, or permanently fence its own launches."""
     def __init__(self,plan,clients):
         batch=plan.get('batch_plan',{})
-        if (plan.get('stack_name')!='stock-automation-paper-batch-v2' or batch.get('paper_only') is not True
+        if (plan.get('stack_name') not in BATCH_STACKS or batch.get('paper_only') is not True
                 or len(batch.get('sessions',[])) not in (2,3,5) or batch.get('batch_id')!=plan['parameters']['PilotId']):
             raise ValueError('APPROVED_SESSION_BATCH_REQUIRED')
         self.plan,self.clients=plan,clients
@@ -161,6 +164,7 @@ def main():
     parser=argparse.ArgumentParser(description='모의운용 상태 확인 / 신규 진입 차단과 서버 중지')
     parser.add_argument('action',choices=('status','stop'))
     parser.add_argument('--plan',type=Path,default=DEFAULT_PLAN)
+    parser.add_argument('--batch-plan',type=Path,default=BATCH_PLAN)
     args=parser.parse_args()
     plan=json.loads(args.plan.read_text(encoding='utf-8'))
     # Reuse the established Windows system-CA/profile identity wrapper; it reads
@@ -175,7 +179,7 @@ def main():
         read_timeout=230 if name=='lambda' else 15,retries={'max_attempts':0 if name=='lambda' else 1}))
         for name in ('s3','ec2','ecs','dynamodb','cloudformation','scheduler','lambda')}
     operations=Operations(plan,clients)
-    batch_plan=json.loads(BATCH_PLAN.read_text(encoding='utf-8')) if args.plan==DEFAULT_PLAN and BATCH_PLAN.exists() else None
+    batch_plan=json.loads(args.batch_plan.read_text(encoding='utf-8')) if args.plan==DEFAULT_PLAN and args.batch_plan.exists() else None
     batch=None
     if batch_plan and batch_plan.get('status')=='ARMED_IN_AWS':
         if batch_plan.get('account_id')!=plan['account_id']:raise ValueError('BATCH_ACCOUNT_MISMATCH')

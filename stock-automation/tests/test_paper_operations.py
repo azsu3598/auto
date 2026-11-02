@@ -145,5 +145,14 @@ class PaperOperationsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'APPROVED_SESSION_BATCH_REQUIRED'):
                 ops.BatchOperations(other,self.clients)
 
+    def test_v3_batch_stack_is_accepted_and_other_stacks_rejected(self):
+        plan={'stack_name':'stock-automation-paper-batch-v3','parameters':{'PilotId':'b'*32,'ArtifactBucketName':'paper'},
+            'batch_plan':{'paper_only':True,'batch_id':'b'*32,'sessions':[{'entry_date':'2026-11-03','exit_date':'2026-11-04'}]*5}}
+        self.clients['s3'].list_objects_v2.return_value={'Contents':[]}
+        self.assertEqual(ops.BatchOperations(plan,self.clients).status()['bounded_sessions'],5)
+        for name in ('stock-automation-paper-batch-v4','stock-automation-paper-pilot'):
+            with self.assertRaisesRegex(ValueError,'APPROVED_SESSION_BATCH_REQUIRED'):
+                ops.BatchOperations({**plan,'stack_name':name},self.clients)
+
 
 if __name__=='__main__':unittest.main()

@@ -110,7 +110,8 @@ def validate_batch_template(template):
 def validate_operational_plan(document):
     """Reuse the engine's calendar/identity guards, then check deployment bounds."""
     batch = document["batch_plan"]
-    require(document.get("stack_name") == "stock-automation-paper-batch-v2"
+    # v2: the 10/22 batch stack; v3: the follow-on stack, updated in place for later runs.
+    require(document.get("stack_name") in ("stock-automation-paper-batch-v2", "stock-automation-paper-batch-v3")
             and document["parameters"].get("PilotId") == batch.get("batch_id"),
             "APPROVED_BATCH_IDENTITY_REQUIRED")
     previous = sys.modules.get("paper_pilot")

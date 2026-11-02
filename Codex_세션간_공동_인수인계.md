@@ -287,6 +287,45 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-02 14:40 KST — PC-C / Claude → PC-D / 운영 도구 v3 지원·이미지 스캔·웹 대시보드 준비
+
+- 사용자 요청 "다 진행": 아래 14:00 기록의 남은 ⑤~⑧.
+- ⑦ 코드: `tools/paper_operations.py` — `BATCH_STACKS`(v2·v3) 허용, `--batch-plan` 인자, 기본 batch 계획 `runtime/paper-batch-plan-20261102-200k.json`. `tools/paper_batch_checks.py` — 스택 이름 v2·v3 허용. 테스트 `test_paper_operations.test_v3_batch_stack_is_accepted_and_other_stacks_rejected`, `test_paper_batch_checks.test_only_the_v2_and_v3_batch_stacks_are_accepted` 추가. 실제 `status`(읽기만)로 새 batch `ARMED`·HALT/STOP 없음·지갑 `#200K-20261103` NOT_CREATED·서버 stopped 확인. 로컬 계획 파일 status를 `ARMED_IN_AWS`로 표시(Git 제외). **stop은 작업 계정 S3 쓰기 권한이 없어 여전히 관리자 필요** — 권한 추가 여부는 사용자 결정.
+- 작업지시서 머리에 11/02 실제 실행 결과·stop 권한 주의 추가.
+- ⑧ 스캔: grype 0.120.1, DB 2026-10-18 빌드(자동 갱신 끔), `runtime/grype-paper-20261102.json`. 고유 94(Critical 2·High 26·Medium 32·Low 9·Negligible 25) — 직전 배포 이미지(10/20) 스캔과 동일, 새 High/Critical 0. 최신 DB 재검사는 미실행.
+- ⑥ control Lambda: 배포 이후 변경(`fcf0930`)은 텔레그램 알림 한국어 설명뿐. 운용 중 서버 제어 함수 교체 위험이 더 커 **11/10 이후 반영**으로 판단.
+- ⑤ 웹: 배포 템플릿 차이는 `PaperWalletEpoch` 파라미터·환경변수뿐, 정적 파일 변경 없음, Lambda 파일 2개(`dashboard.py`·`paper_wallet.py`) 변경. 패키지 `runtime/paper-web-package-20261102`, 관리자 스크립트 `runtime/paper_web_200k_admin.py`(zip을 `config/web/<sha>.zip`에 올리고 스택 갱신, 코드 해시·`PAPER_WALLET_EPOCH`·`LIVE_ORDER_ENABLED=0` 확인). **관리자 실행 대기.**
+- 검증(PC-C): 전체 501개 OK(skip 2), `compileall` 통과, `validate_paper_infrastructure.py` PASS(11개), `git diff --check` 통과.
+- 실거래 상태: 변경 없음, 실제 주문 없음.
+
+### 2026-11-02 14:00 KST — PC-C / Claude → PC-C·PC-D / 20만 원 5회 새 운용 ARMED(11/03 진입부터)
+
+- 아래 12:40 기록의 남은 ④ 완료. 관리자 스크립트 `runtime/paper_batch_200k_admin.py`(생성기 `runtime/make_batch_admin_20261102.py` = `batch_admin_core.py` 검토·등록·`DEPLOYMENT_CHECK`·`--arm` 그대로 + 앞단 v3 스택 갱신 1단계). 템플릿이 51,200B를 넘어 스크립트가 같은 템플릿을 `validation/batch-template/<새 batch_id>.json`에 올리고 `TemplateURL`로 갱신. 사용자가 관리자 CloudShell에서 `--arm` 실행: `STACK_STATUS=UPDATE_COMPLETE` → `DEPLOYMENT_VERIFIED; predecessor success remains pending` → `BATCH_200K_ARMED; 15/15 verified`.
+- 작업 계정 재조회(S3 읽기만): 새 batch `ARMED`(plan_sha256 일치), 저장 계획 해시 일치, 옛 v3 `STOP` 유지. 첫 진입 11/03, 자본 200000, epoch `200K-20261103`. 스택 갱신으로 옛 v3 예약은 새 예약(11/03~11/10 범위)으로 바뀌어 오늘 14:40 옛 단계는 실행되지 않는다.
+- 일정: 11/03 09:45 GATE → 15:20 진입 판단 … 11/09 진입, 11/10 09:40 마지막 보고. 첫 GATE는 parent(v3 4회차) 완료·STOP·차단 기록 규칙을 실제로 다시 검사한다.
+- 남음: ⑤ 웹 대시보드 스택 `PaperWalletEpoch`(미반영이면 대시보드가 60만·20만 지갑 합산 표시, 운용 영향 없음) ⑥ control Lambda 갱신 여부 미판단(이번 배포에 미포함) ⑦ PC-D: `tools/paper_operations.py`·`tools/paper_batch_checks.py`의 v2 고정 → v3·새 계획 지원과 테스트, 작업지시서 2-3 stop 절차 정정 ⑧ 새 이미지 취약점 스캔 미실행. `status` 도구가 새 batch를 못 읽으므로 당분간 텔레그램과 위 읽기 스크립트로 확인.
+- 실거래 상태: 변경 없음. LIVE_ORDER_ENABLED·kill switch·실계좌 Secret·실주문 없음. 코드 변경 없음(runtime 도구만, Git 제외).
+
+### 2026-11-02 12:40 KST — PC-C / Claude → PC-C / 20만 원 새 운용 배포 중간 상태(사용자 외출로 중단)
+
+- 완료 ① 이미지: `main` `96f70bb`를 `--provenance=false`로 빌드, 작업 계정으로 ECR 게시(push exit 0), digest 재다운로드·rootfs·소스 41개·CLI 확인. 증거 `runtime/ecr-paper-20261102-result.json`(도구 `runtime/upload_ecr_paper_20261102.py`). **취약점 스캔(grype) 미실행.**
+- 완료 ② 앱 스택: 배포 템플릿과 저장소 `cloudformation.yaml` 차이는 20만 원 전환분뿐(읽기 비교 `runtime/review_app_template_20261102.py`). 변경 세트 = TaskDefinition 교체 + SchedulerRole·예약 11개 대상 참조만, 실행 후 `UPDATE_COMPLETE`. 새 작업 정의 리비전 6: 새 이미지, `STARTING_CASH=200000`, `PAPER_WALLET_EPOCH=200K-20261103`, demo, `LIVE_ORDER_ENABLED=0`, 비루트·읽기 전용. Core/NXT 예약·공인 IP DISABLED 유지. 증거 `runtime/paper-app-200k-update-20261102.json`.
+- 완료 ③ 계획(로컬·AWS 읽기만): `runtime/prepare_paper_batch_20261102.py` → `paper-batch-plan-20261102-200k.json`·`paper-batch-console-20261102-200k.yaml`(51,319B, 인라인 한도 초과라 **관리자 콘솔 파일 업로드** 필요)·`paper-batch-immutable-plan-20261102-200k.json`. parent `stopped_batch_session` v3 index 3(S3 저장 계획 해시 일치 확인), 진입 11/03·04·05·06·09, 청산 마지막 11/10. 오프라인 검사 PASS·cfn-lint 0(`runtime/check_paper_batch_20261102.py`; 저장소 `paper_batch_checks.py`·`paper_operations.py`는 스택 이름 v2 고정이라 메모리에서만 대체).
+- 남음 ④ 관리자: v3 스택을 위 콘솔 템플릿으로 갱신(`PilotState` DISABLED) → 관리자 검토 스크립트(10/23 `paper_batch_v3_admin.py` 방식, 새 payload로 생성 필요)로 계획 등록·`DEPLOYMENT_CHECK` → `--arm`. 관리자 스크립트는 첫 진입일 09:35 전에만 동작. **11/03 09:35 전에 끝나지 않으면 진입일을 미룬 계획을 다시 만든다**(사용자는 11/03 09~14시 작업 불가). ⑤ 웹 대시보드 `PaperWalletEpoch`(운용 시작과 무관, 나중에). ⑥ control Lambda 갱신 여부 판단.
+- 현재 AWS 상태: v3 STOP 저장, v3 예약은 켜진 채(오늘 14:40부터 `BATCH_MANUALLY_STOPPED` 차단 알림 예상). 앱 스택은 20만 원 설정이나 정기 예약 모두 OFF라 실행 없음. 실거래 변경·실제 주문 없음.
+- 미커밋: 이 문서·보관 파일. 저장소 도구(`paper_operations.py`·`paper_batch_checks.py`)의 v3 미지원은 PC-D 수정 대상.
+
+### 2026-11-02 11:50 KST — PC-C / Claude → PC-C·PC-D / 현재 v3 운용 stop 완료, 20만 원 전환 추가 승인
+
+- 시작: `main` / `96f70bb`(= `origin/main`), 작업 트리 clean. 필수 3문서는 10/29 기록 포함 확인.
+- **발견:** `tools/paper_operations.py`는 v2 batch(`runtime/paper-batch-plan-20261022-reviewed4.json`, `stack_name` `stock-automation-paper-batch-v2` 고정)만 다룬다. 실제 운용은 관리자가 만든 **v3**(`runtime/paper-batch-plan-20261026-followon.json`, 10/27~11/02 진입)다. 기본 `status`는 10/23 pilot만 보였고(`follow_on: ADMIN_CREATION_PENDING`), `stop`을 그대로 실행하면 v3에 STOP이 저장되지 않는다. 작업지시서 2-3의 stop 명령은 v3에 맞지 않았다(10/28 PC-C 검토에서 놓침).
+- v3 상태(작업 계정 S3 읽기만): `ARMED`, HALT·STOP 없음, 1~4회차 GATE/START_PM `READY`·ENTRY_1520/EXIT_0910 `COMPLETED`·REPORT_AM `REPORTED`, 5회차(11/02) GATE `READY`만. 작업지시서 2-3 조건 충족.
+- 배포된 v3 batch 코드(템플릿 내장 소스) 확인: 루트 `STOP.json`이 있으면 `START_PM` 포함 모든 진입 단계가 `BATCH_MANUALLY_STOPPED`로 차단되고 HALT(reason 동일)를 남긴다. 새 `stopped_batch_session` DEPLOYMENT_CHECK가 허용하는 형태.
+- stop: 저장소 `BatchOperations.stop_entries`를 v3 계획으로 호출 → 작업 계정 `s3:PutObject` **AccessDenied**(변경 없음). 사용자가 **관리자 CloudShell**에서 `STOP.json`(`STOPPED_BY_OPERATOR`, `at` 2026-11-02T02:38:14Z, `--if-none-match '*'`) 저장. 명령 원문은 Git 제외 `runtime/stop-v3-cloudshell-20261102.txt`. 작업 계정으로 재조회해 `STOP: STOPPED_BY_OPERATOR` 확인. 진입 예약 9개는 끄지 않았다(14:40부터 차단 기록·텔레그램 `BLOCKED_OR_FAILED` 알림 예상, 서버 기동·매수 없음).
+- 사용자 추가 승인(11/02, "3가지 승인"): ① 앱 스택 `StartingCash` 등 200000·`PaperWalletEpoch=200K-20261103` ② 웹 대시보드 스택 같은 `PaperWalletEpoch` ③ 새 batch 계획 `starting_cash "200000"`·`wallet_epoch`. 10/28 사전 승인 4개와 합쳐 이번 전환 범위.
+- 일정: 사용자 결정으로 오늘 배포, 첫 진입 11/03 목표. `stopped_batch_session`은 첫 진입일을 뒤로 미룰 수 있으므로 막히면 날짜만 바꾼 새 계획으로 다시 준비한다.
+- 변경 파일: 이 문서. 코드 변경 없음. 실거래 상태: 변경 없음, 실제 주문 없음.
+
 ### 2026-10-29 16:05 KST — PC-D / Claude → PC-C / 모의 원금 20만 원 전환 구현(main `86c9ffd`·`f322eb6`, 브랜치 `834516d`·`de6a215`)
 
 - 요청: `docs/프로그램 설계/2026-10-29_모의원금_20만원_전환명세.md` 구현. main 먼저 커밋 후 `feature/closing-v0.4`(`c160fc6` 위, `D:/Test-logic-v04`)에 cherry-pick. AWS 배포·스택 변경 금지.
@@ -309,65 +348,6 @@ python -m compileall -q src tests
 - 남은 위험: 전환 시 열린 옛 포지션이 있으면 15:50 총자산은 옛 지갑 현금을 빼고 그 포지션 평가액은 더한다(명세대로 열린 포지션 0에서 전환). 웹 대시보드 스택에도 같은 `PaperWalletEpoch`를 넣어야 한다. 대화 추천 규칙(`AGENTS.md` 12절 일손실 약 10,000원)은 바꾸지 않음.
 - 실거래 상태: 변경 없음. `LIVE_*`·비상정지·실계좌 Secret·실제 주문 없음. AWS 호출·배포·스택 변경·이미지 빌드 없음. push 안 함(사용자가 직접).
 - 다음: PC-C에서 main·브랜치 전체 테스트(boto3 포함)와 `validate_paper_infrastructure.py`. 11/03 전 사용자 승인 후 이미지 빌드, 앱·배치·웹 스택에 `StartingCash` 등 200000·`PaperWalletEpoch=200K-20261103`, 배치 계획 `starting_cash "200000"`·`wallet_epoch`. 반영 전 열린 모의 포지션 0 확인.
-
-### 2026-10-29 PC-D / Claude → PC-C / 모의 원금 20만 원 전환 명세(문서만, 미커밋)
-
-- 사용자 결정: 실거래 원금 20만 원, 모의도 다음 운용(11/03~11/10)부터 20만 원. 손실 한도는 1/3(종가 10,000→3,300, 단타 8,000→2,700, 중기 20,000→6,700), 배분 비율 불변.
-- 확인한 사실(main): 시작 금액은 `STARTING_CASH`·`MEDIUM_STARTING_CASH`·`DAY_TRADE_STARTING_CASH`(기본 600000, CloudFormation 템플릿 4개 파라미터 기본 600000). `_load_or_create_wallet`은 기존 지갑이 있으면 `initial_cash`를 무시하므로 환경변수만 바꾸면 전환되지 않는다.
-- 신규: `docs/프로그램 설계/2026-10-29_모의원금_20만원_전환명세.md`. `PAPER_WALLET_EPOCH`로 새 지갑 키(`#200K-20261103`)를 만들어 기존 원장 보존·혼합 방지, 청산은 진입 지갑으로. main 먼저, 브랜치에 cherry-pick, `rule_version` 불변.
-- 앞선 권장(11/10까지 로직 변경 없음)과 달리 사용자 결정으로 11/03 운용 전 main 변경이 필요하다. 이미지 빌드·스택 파라미터·배포는 사용자 승인 필요.
-- 코드·AWS 변경 없음, 테스트 미실행. 실거래 상태 변경 없음. commit/push 안 함.
-
-### 2026-10-29 PC-D / Claude → PC-C / closing-v0.5 구현(`c160fc6`) 검토와 main 문서 커밋
-
-- 대상: `D:/Test-logic-v04` `feature/closing-v0.4`의 `c160fc6`(origin보다 1커밋 앞섬, 작업 트리 clean). 명세 `docs/프로그램 설계/2026-10-29_조건부추천등급_수정명세.md`와 diff 대조.
-- 일치: `rule_version` closing-v0.5, `conditional_score_margin` 10.0·`conditional_risk_fraction` 0.5(learning 비대상), `_tier()`의 FULL 3조건(점수·확인 재료·지수 > −1.0%)과 CONDITIONAL(점수 ≥ minimum_score − 10), FULL 우선 정렬, CONDITIONAL 손실 5,000원·배분 20%, `TIER_*` reason_codes. 원장 CSV는 기존 `outcome_code`에 reason_codes가 들어가고, 보고서·대시보드·매수 알림에 등급 표시. 하드 필터·점수식·단타·중기·실주문 코드 diff 없음.
-- 재실행(PC-D, `PYTHONPATH=src`, `unittest discover -s tests`): **453개 실행, 실패 2·오류 7·skip 2**, 9건 모두 `boto3`/`botocore`/`truststore` 없음(기존과 같은 9건, 새 실패 0). `test_engine` 단독 OK(등급 테스트 10개 포함). `git diff --check 94b8a57 c160fc6` 통과.
-- main 커밋(사용자 요청): `8182112`(13:23 NO_TRADE 보고서·원장·CSV, 이전부터 미커밋이던 파일), `075048b`(AGENTS 등급 규칙·명세·인수인계), 이 기록 커밋. push 안 함(사용자가 직접). 브랜치 `c160fc6`도 미push.
-- 미실행: PC-C 전체 테스트, 리플레이 비교. 14:58·15:04 대화 분석의 보고서·원장·CSV는 여전히 미작성.
-- 실거래 상태: 변경 없음. 실제 주문·AWS 호출 없음.
-
-### 2026-10-29 15:26 KST — PC-D / Claude → PC-C / closing-v0.5 조건부 추천 등급 구현(브랜치 커밋 `c160fc6`)
-
-- 작업 위치: worktree `D:/Test-logic-v04` / `feature/closing-v0.4`, `94b8a57` 위에 커밋 `c160fc6` 1개. 새 브랜치 없음, main 병합 안 함. 명세: `docs/프로그램 설계/2026-10-29_조건부추천등급_수정명세.md`(main 작업 트리에 미추적 상태로 있음. 브랜치에는 넣지 않음).
-- 구현:
-  - `config.py`: `rule_version="closing-v0.5"`, `conditional_score_margin=10.0`, `conditional_risk_fraction=0.5`. 두 값은 학습 대상 아님(`learning.py` 변경 없음).
-  - `models.Candidate`: `tier`·`tier_reasons` 필드 추가(기본값 있음). `Decision.to_dict()` 후보에 두 값 포함.
-  - `engine.py`: `_tier()` 추가. `FULL`은 점수 ≥ `minimum_score`, 검증 촉매, 해당 지수 > −1.0%를 모두 충족. `CONDITIONAL`은 그 외 점수 ≥ `minimum_score − 10`이며, 못 채운 조건(`CATALYST_UNKNOWN`/`MARKET_WEAKNESS`/`SCORE_BELOW_MINIMUM`)을 `tier_reasons`에 기록. 그 아래는 등급 없음.
-  - 정렬은 FULL → CONDITIONAL → 등급 없음 순이고 같은 등급 안에서는 점수순. `_diversify`는 정렬 뒤에 그대로 적용.
-  - NO_TRADE 조건을 "1위 후보에 등급 없음"으로 변경. 사유 코드는 기존과 같음.
-  - CONDITIONAL은 `build_position_plan(max_loss=5,000, max_allocation_pct=0.20)`로 호출. `risk.py` 변경 없음.
-  - BUY `reason_codes`는 `("TOP_SCORE_SELECTED", "TIER_FULL"|"TIER_CONDITIONAL", "PAPER_EXECUTION_ONLY")`. `notes`에 등급, 조건부 사유, 손실 한도, 배분을 기록.
-- 표시 경로:
-  - CSV 원장: `outcome_code`에 이미 포함.
-  - `reporting.py`: 보고서 BUY 절에 "추천 등급"과 "판단 코드" 줄을 추가하고, 후보 표에 등급 열을 추가.
-  - `dashboard.py`: 등급·조건부 사유의 한국어 라벨을 추가하고, 선택 후보의 `tier_reasons`를 사유 목록에 표시.
-  - `aws_runtime.py`: 매수 알림 payload에 `reason_codes`(TIER와 조건부 사유)를 추가.
-  - `tools/rejection_report.py`: 하드 필터를 통과한 종목의 FULL/CONDITIONAL/등급 없음 수를 집계.
-  - `README.md`(브랜치): 등급 표를 넣고 규칙 버전을 `closing-v0.5`·`day-trade-v0.3`으로 바꿈. 촉매 설명을 코드에 맞게 바꿈(검증 촉매만 최대 10점, 미검증 테마 강도는 0점).
-- 바꾸지 않은 것: 하드 필터, 점수식, `day_trade.py`, `medium_term.py`, 실주문 코드와 설정.
-- 테스트:
-  - 명세의 10개 테스트를 추가했다. `test_engine.ClosingV05TierTests` 9개, `test_champion_config.test_rejects_champion_tuned_on_closing_v04` 1개.
-    - 점수 65·60·55 같은 값은 `minimum_score`를 옮겨 상대 점수로 맞췄다.
-    - 6번 테스트는 실제 점수가 FULL 기준+1점, CONDITIONAL 기준+약 9.6점이다.
-  - 명세 외로 2개를 추가했다. 표시 경로 테스트 `test_tier_is_visible_in_ledger_report_dashboard_and_alert`, 그리고 `test_rejection_report`의 등급 집계 단언이다.
-  - 기대값 변경은 버전 문자열 4곳이다. `test_risk` 1곳, `test_learning` 1곳, `test_champion_config`의 fixture `base_rule_version` 2곳(v0.4 → v0.5)이다.
-- 전체 테스트: PC-D에서 이번에 실행했다(`stock-automation/tests`, `PYTHONPATH=../src`, `unittest discover`). **453개 실행, 통과 442, 실패 2·오류 7, skip 2.**
-  - 9건 모두 패키지 없음(`boto3`/`botocore`/`truststore`)이 원인이며, 새 실패는 0이다(직전 기록과 같은 9건이고, 테스트 수는 +11).
-  - `git diff --check` 통과.
-- 미실행: PC-C 전체 테스트(boto3 계열 4개 모듈 포함). v0.3·v0.4·v0.5 replay 비교는 S3 자료가 필요하고 AWS 조회가 금지라 하지 못했다.
-- 남은 위험:
-  - CONDITIONAL은 재료 미확인 종목도 매수하므로 모의 매수 빈도가 늘어난다.
-  - 5,000원 손실 한도로 1주가 안 되는 고가주(약 12만 원 초과, 현금 60만 원 기준)는 `POSITION_SIZE_ZERO`다.
-- 실거래 상태: 변경 없음. 실거래 설정·비상정지·실계좌 Secret·실제 주문·AWS 변경 없음. 이미지 빌드·배포 안 함. push 안 함(사용자가 직접).
-- 다음:
-  - 11/03~11/10 운용은 main(`closing-v0.3`)으로 진행한다.
-  - 운용이 끝나면 PC-C에서 브랜치 전체 테스트를 돌리고, replay로 v0.3/v0.4/v0.5를 비교한다. 조건부 매수 손익·승률은 따로 본 뒤 병합 여부를 결정한다.
-
-### 2026-10-29 PC-D / Claude → PC-C / closing-v0.5 작업 브랜치 정정(문서만, 미커밋)
-
-- 사용자 승인으로 바로 아래 15:20 기록의 "`feature/closing-v0.5` 분기"를 정정: 새 브랜치 없이 `feature/closing-v0.4`(`94b8a57`) 위에 이어서 커밋한다. v0.4 비교는 커밋 `94b8a57`로 한다. main 병합 금지는 동일.
-- 변경 파일: `docs/프로그램 설계/2026-10-29_조건부추천등급_수정명세.md`(적용 시점과 순서), 이 문서. 코드 변경·테스트 실행 없음. 실거래·AWS 변경 없음. commit/push 안 함.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 

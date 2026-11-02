@@ -38,6 +38,13 @@ class BatchChecksTests(unittest.TestCase):
         }
         self.template = builder.build()
 
+    def test_only_the_v2_and_v3_batch_stacks_are_accepted(self):
+        for name in ("stock-automation-paper-batch-v2", "stock-automation-paper-batch-v3"):
+            checks.validate_operational_plan({**self.document, "stack_name": name})
+        for name in ("stock-automation-paper-batch-v4", "stock-automation-paper-pilot", ""):
+            with self.assertRaisesRegex(ValueError, "APPROVED_BATCH_IDENTITY_REQUIRED"):
+                checks.validate_operational_plan({**self.document, "stack_name": name})
+
     def test_real_plan_and_all_ten_templates_are_checked_without_mutation(self):
         original = copy.deepcopy(self.document)
         checks.validate_operational_plan(self.document)
