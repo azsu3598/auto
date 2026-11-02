@@ -287,6 +287,13 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-02 16:20 KST — PC-C / Claude → PC-C / 실거래 설정 관리자 실행 완료
+
+- 사용자가 관리자 CloudShell에서 `runtime/live_setup_admin.py` 실행: `SECRET_CREATED` → `stock-automation-live CREATE_COMPLETE` → `stock-automation-live-broker-test CREATE_COMPLETE` → `LIVE_SETUP_COMPLETE; kill switch ON; LIVE_ORDER_ENABLED=0; baseline (read only) at 2026-11-03T14:46:00 KST`.
+- 작업 계정(`stock-paper-operator`)은 실거래 스택·스케줄·테이블 조회가 모두 AccessDenied(모의·실거래 권한 분리, 의도된 상태). 이후 실거래 확인·변경은 관리자 스크립트로 한다.
+- 다음(11/03 저녁): 관리자 스크립트로 기준선 결과(`CONTROL#ACCOUNT_GUARD`, 작업 로그 상태) 확인 → 종목 2개 선정 → `live-plan-build`/승인 → 비상정지 OFF → 검증 스택 `PlanId`·`PlanRunAt=2026-11-04T14:45:00` 갱신. 사용자: 신규 계좌 입금(2~3만 원).
+- 실거래 상태: Secret 연결됨, `LIVE_ORDER_ENABLED=0`, 비상정지 ON(기록 없음), 실제 주문 없음.
+
 ### 2026-11-02 16:05 KST — PC-C / Claude → PC-D / 실거래 A5 한도·검증 스택 템플릿·실거래 이미지·관리자 설정 스크립트
 
 - 사용자: 실거래 전용 신규 키움 계좌 개설, 실전 REST 앱 키 발급, 허용 IP에 AWS 고정 IP 등록(작업 계정 기록의 `ExpectedEgressIp`와 일치 확인, 값은 기록하지 않음). 집 PC IP 삭제 권장.
@@ -325,12 +332,6 @@ python -m compileall -q src tests
 - 문서: 새 `docs/운영 검증/2026-11-02_실거래_사전승인_검증계획.md`, README 실거래 절 1문단.
 - 미작성·남음: 실거래 템플릿의 검증일 한정 `LiveOrderEnabled="1"`·1회 예약·사설망 경로(중계 서버가 켜지는 모의 운용 날 14:45~15:05 권장), 키움 실계좌 키 허용 IP 등록, 잠긴 스택 배포·Secret·기준선, A5. 실제 키움 응답으로 `run_plan` 미검증.
 - 실거래 상태: LIVE_ORDER_ENABLED·kill switch·실계좌 Secret·AWS 변경 없음, 실제 주문 없음.
-
-### 2026-11-02 15:00 KST — PC-C / Claude → PC-D / 웹 대시보드 epoch 반영 완료, 실주문 검증 시간 제약
-
-- 사용자가 관리자 CloudShell에서 `runtime/paper_web_200k_admin.py` 실행: `WEB_STACK_STATUS=UPDATE_COMPLETE`, `WEB_EPOCH_UPDATED`. 작업 계정 재조회: 스택 `UPDATE_COMPLETE`, Lambda 코드 해시 = 새 패키지, `PAPER_WALLET_EPOCH=200K-20261103`, `LIVE_ORDER_ENABLED=0`. 정적 파일 변경 없음(재게시 안 함).
-- **사용자 제약(실거래 준비에 중요):** 평일에는 퇴근 후 저녁에만 작업 가능. 증권사 검증 계획 R1~R3(정규장 1주 주문·취소)를 사람이 장중에 승인·실행하는 현재 방식은 불가. PC-C 권장안: 전날 저녁 범위를 좁힌 사전 승인(종목·1주·가격 상한·실행 시각·주문 수) → 다음 날 장중 AWS 단발 실행 → 저녁 결과 확인. 현재 코드의 승인 유효 300초 구조를 바꾸는 **안전장치 설계 변경**이라 PC-D 설계·테스트와 사용자 별도 승인 필요. NXT 애프터마켓은 KRX 경로를 검증하지 못하고 NXT 주문 금지 규칙과 충돌해 비권장. 사용자 결정 미정, 11/10 판정 전까지.
-- 실거래 상태: 변경 없음, 실제 주문 없음.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 
