@@ -2,11 +2,22 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from hashlib import sha256
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 from .live_broker import KiwoomLiveBroker
+from .live_plan import (
+    PLAN_STRATEGY,
+    BrokerTestPlan,
+    LivePlanStore,
+    PlanError,
+    PlanRuntime,
+    run_plan,
+    validate_plan,
+)
 from .live_execution import (
     AccountGuard,
     DynamoLiveOrderStore,
@@ -112,7 +123,9 @@ def execute(args) -> int:
         store.release_execution_lock(stored.intent.intent_id)
 
 
-def _execute_locked(args, store, stored, account_alias: str, now: datetime) -> int:
+def _execute_locked(args, store, stored, account_alias: str, now: datetime,
+                    policy: LiveOrderPolicy | None = None) -> int:
+    policy = policy or _policy()
     guard = store.load_account_guard()
     if guard is None:
         raise RuntimeError("protected account baseline is missing")
@@ -122,7 +135,7 @@ def _execute_locked(args, store, stored, account_alias: str, now: datetime) -> i
         raise RuntimeError("account guard does not match the active account")
 
     observed_at, current_price = _current_quote(read, stored.intent.code)
-    if abs((now - observed_at).total_seconds()) > _policy().maximum_quote_age_seconds:
+    if abs((now - observed_at).total_seconds()) > policy.maximum_quote_age_seconds:
         raise RuntimeError("current quote is stale")
     # The exact approved limit cannot be changed. This current quote check only
     # confirms the market has not moved beyond the approved buy-slippage envelope.
@@ -130,7 +143,7 @@ def _execute_locked(args, store, stored, account_alias: str, now: datetime) -> i
         current_slippage = (
             current_price / stored.intent.reference_price - 1.0
         ) * 100.0
-        if current_slippage > _policy().maximum_buy_slippage_pct:
+        if current_slippage > policy.maximum_buy_slippage_pct:
             raise RuntimeError("market moved beyond approved buy-slippage limit")
 
     read_broker = KiwoomLiveBroker(read, account_alias=account_alias)
@@ -165,7 +178,7 @@ def _execute_locked(args, store, stored, account_alias: str, now: datetime) -> i
         stored.intent,
         approval=stored.approval,
         state=risk_state,
-        policy=_policy(),
+        policy=policy,
         checked_at=now,
     )
     if not authorization.authorized:
@@ -309,6 +322,126 @@ def supervise(args) -> int:
         "holding_mismatches": result.holding_mismatches,
     }, ensure_ascii=False))
     return 5 if result.kill_switch_activated else 0
+
+
+def plan_build(args) -> int:
+    """Print one broker test plan and its SHA-256; no AWS or broker calls."""
+    plan = BrokerTestPlan(
+        account_alias=args.account_alias.strip(),
+        trade_date=args.trade_date,
+        window_start=args.window_start,
+        cancel_code=args.cancel_code,
+        cancel_name=args.cancel_name,
+        trade_code=args.trade_code,
+        trade_name=args.trade_name,
+        max_limit_price=args.max_limit_price,
+        cancel_after_seconds=args.cancel_after_seconds,
+    )
+    validate_plan(plan)
+    start, end = plan.window()
+    print(json.dumps({
+        "plan_json": plan.canonical(),
+        "plan_id": plan.plan_id,
+        "plan_sha256": plan.sha256,
+        "window_kst": [start.isoformat(), end.isoformat()],
+        "orders": ["R1 BUY 1 below market then cancel", "R2 BUY 1 marketable", "R3 SELL 1 marketable"],
+        "next": "approve with live-plan-approve --confirm <plan_sha256>",
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def plan_approve(args) -> int:
+    """Store the user's approval of one exact plan, before its window opens."""
+    now = datetime.now(KST)
+    plan = BrokerTestPlan.from_json(args.plan_json)
+    validate_plan(plan)
+    _approved_account_alias(plan.account_alias)
+    if args.confirm != plan.sha256:
+        raise RuntimeError("confirmation does not match the exact plan SHA-256")
+    if now >= plan.window()[0]:
+        raise RuntimeError("approve the plan before its window starts")
+    store = _store(args.table)
+    if not LivePlanStore(store.ddb, store.table_name).approve(plan, approved_at=now):
+        raise RuntimeError("this exact plan was already approved; it was not overwritten")
+    print(json.dumps({"status": "PLAN_APPROVED", "plan_id": plan.plan_id,
+                      "window_start_kst": plan.window()[0].isoformat()}, ensure_ascii=False))
+    return 0
+
+
+def plan_run(args) -> int:
+    """Run one approved plan once inside its window (scheduled AWS task)."""
+    import time as time_module
+
+    if args.confirm != "RUN_APPROVED_BROKER_TEST_PLAN":
+        raise RuntimeError("use --confirm RUN_APPROVED_BROKER_TEST_PLAN")
+    if os.getenv("LIVE_ORDER_ENABLED", "") != "1":
+        raise RuntimeError("LIVE_ORDER_ENABLED must be exactly 1")
+    store = _store(args.table)
+    plans = LivePlanStore(store.ddb, store.table_name)
+    loaded = plans.load(args.plan_id)
+    if loaded is None:
+        raise RuntimeError("approved plan was not found")
+    plan, stored = loaded
+    if plan.plan_id != args.plan_id:
+        raise RuntimeError("plan identity differs")
+    account_alias = _approved_account_alias(plan.account_alias)
+    raw, read = _real_clients()
+    # Plan orders use their own strategy label; every other gate is unchanged.
+    base = _policy()
+    policy = replace(base, allowed_strategies=(*base.allowed_strategies, PLAN_STRATEGY))
+    intents: dict[str, str] = {}
+    exchange = SimpleNamespace(exchange="KRX")
+
+    def submit(step, limit, reference_price, observed_at, now):
+        intent = build_order_intent(
+            event_id=f"{plan.plan_id}-{step.step}", strategy=PLAN_STRATEGY, side=step.side,
+            code=step.code, name=step.name, quantity=1, limit_price=limit,
+            reference_price=reference_price, reference_at=observed_at, created_at=now,
+            account_alias=account_alias, ttl_seconds=policy.approval_ttl_seconds,
+        )
+        intents[step.step] = intent.intent_id
+        if not store.create_pending(intent, created_at=now):
+            raise PlanError(f"{step.step}: order intent already exists")
+        # The stored, hash-confirmed plan approval stands in for the per-order approval.
+        approval = UserApproval(intent_id=intent.intent_id, challenge=approval_challenge(intent),
+                                approved_at=now, approved_by="USER")
+        if not store.approve(intent, approval, updated_at=now):
+            raise PlanError(f"{step.step}: approval state changed")
+        if not store.acquire_execution_lock(intent.intent_id, acquired_at=now):
+            raise PlanError(f"{step.step}: another live execution is in progress")
+        try:
+            _execute_locked(exchange, store, store.load(intent.intent_id), account_alias, now, policy)
+        finally:
+            store.release_execution_lock(intent.intent_id)
+        return store.load(intent.intent_id).state.value
+
+    def supervise(max_unfilled_seconds):
+        now = datetime.now(KST)
+        try:
+            fingerprint = _verified_account_fingerprint(read, account_alias)
+        except RuntimeError:
+            fingerprint = ""
+        result = LiveOrderSupervisor(
+            KiwoomLiveBroker(raw, account_alias=account_alias), store,
+            account_alias=account_alias, max_unfilled_seconds=max_unfilled_seconds, exchange="KRX",
+        ).run_once(checked_at=now, observed_account_fingerprint=fingerprint)
+        return result.kill_switch_activated, result.actions
+
+    runtime = PlanRuntime(
+        clock=lambda: datetime.now(KST),
+        sleep=time_module.sleep,
+        quote=lambda code: _current_quote(read, code),
+        submit=submit,
+        supervise=supervise,
+        order_state=lambda step: store.load(intents[step.step]).state.value,
+        program_quantity=store.program_quantity,
+        kill_switch_active=lambda: store.kill_switch_active(account_alias=account_alias),
+        set_kill_switch_on=lambda: store.set_kill_switch(
+            account_alias=account_alias, active=True, updated_at=datetime.now(KST)),
+    )
+    evidence = run_plan(plan, stored, plans, runtime)
+    print(json.dumps(evidence, ensure_ascii=False))
+    return 0 if evidence["status"] == "COMPLETED" else 6
 
 
 def _store(table_name: str | None) -> DynamoLiveOrderStore:

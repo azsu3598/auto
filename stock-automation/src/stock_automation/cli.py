@@ -133,6 +133,31 @@ def build_parser() -> argparse.ArgumentParser:
     live_supervise.add_argument("--max-unfilled-seconds", type=int, default=180)
     live_supervise.add_argument("--confirm", required=True)
     live_supervise.add_argument("--table")
+    plan_build = sub.add_parser(
+        "live-plan-build",
+        help="print one pre-approvable broker test plan and its SHA-256 (no AWS or broker calls)",
+    )
+    plan_build.add_argument("--account-alias", required=True)
+    plan_build.add_argument("--trade-date", required=True)
+    plan_build.add_argument("--window-start", required=True)
+    plan_build.add_argument("--cancel-code", required=True)
+    plan_build.add_argument("--cancel-name", required=True)
+    plan_build.add_argument("--trade-code", required=True)
+    plan_build.add_argument("--trade-name", required=True)
+    plan_build.add_argument("--max-limit-price", type=int, required=True)
+    plan_build.add_argument("--cancel-after-seconds", type=int, default=60)
+    plan_approve = sub.add_parser(
+        "live-plan-approve", help="approve one exact broker test plan by its SHA-256 (does not order)"
+    )
+    plan_approve.add_argument("--plan-json", required=True)
+    plan_approve.add_argument("--confirm", required=True)
+    plan_approve.add_argument("--table")
+    plan_run = sub.add_parser(
+        "live-plan-run", help="run one approved broker test plan once inside its window (REAL ORDERS)"
+    )
+    plan_run.add_argument("--plan-id", required=True)
+    plan_run.add_argument("--confirm", required=True)
+    plan_run.add_argument("--table")
     return parser
 
 
@@ -177,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
             "live-account-baseline": live_cli.initialize_account_baseline,
             "live-reconcile": live_cli.reconcile,
             "live-supervise": live_cli.supervise,
+            "live-plan-build": live_cli.plan_build,
+            "live-plan-approve": live_cli.plan_approve,
+            "live-plan-run": live_cli.plan_run,
         }
         return handlers[args.command](args)
     if args.command in {"backtest", "tune"}:
