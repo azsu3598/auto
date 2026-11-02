@@ -85,6 +85,16 @@ class LockedLiveInfrastructureTests(unittest.TestCase):
             self.assertEqual(parameters[name]["Default"], parameters[name]["MaxValue"])
             self.assertEqual({"Ref": name}, self.env[env_name])
 
+    def test_limits_are_the_user_a5_conditions(self):
+        # User decision 2026-11-02: 200,000 total, 100,000 per order, 5,000 daily loss, 2 holdings.
+        parameters = self.t["Parameters"]
+        self.assertEqual(
+            (100000, 200000, 5000, 2, 1),
+            tuple(parameters[name]["MaxValue"] for name in (
+                "MaxOrderAmount", "MaxTotalExposure", "MaxDailyLoss", "MaxOpenPositions",
+                "MaxDailyBuyOrdersPerCode")),
+        )
+
     def test_container_is_hardened_like_the_paper_task(self):
         self.assertEqual("65534:65534", self.container["User"])
         self.assertTrue(self.container["ReadonlyRootFilesystem"])

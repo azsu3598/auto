@@ -23,9 +23,9 @@
       "AllowedValues": ["0"],
       "Description": "Locked. Enabling real orders requires a reviewed template change and separate approval"
     },
-    "MaxOrderAmount": {"Type": "Number", "Default": 300000, "MinValue": 1, "MaxValue": 300000},
-    "MaxTotalExposure": {"Type": "Number", "Default": 600000, "MinValue": 1, "MaxValue": 600000},
-    "MaxDailyLoss": {"Type": "Number", "Default": 10000, "MinValue": 1, "MaxValue": 10000},
+    "MaxOrderAmount": {"Type": "Number", "Default": 100000, "MinValue": 1, "MaxValue": 100000},
+    "MaxTotalExposure": {"Type": "Number", "Default": 200000, "MinValue": 1, "MaxValue": 200000},
+    "MaxDailyLoss": {"Type": "Number", "Default": 5000, "MinValue": 1, "MaxValue": 5000},
     "MaxOpenPositions": {"Type": "Number", "Default": 2, "MinValue": 1, "MaxValue": 2},
     "MaxDailyBuyOrdersPerCode": {"Type": "Number", "Default": 1, "MinValue": 1, "MaxValue": 1}
   },

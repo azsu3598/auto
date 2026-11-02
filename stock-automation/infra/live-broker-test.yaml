@@ -1,0 +1,176 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Temporary broker test stack beside live-locked: one-time baseline capture and one pre-approved plan run. Delete after the test to return to the fully locked state.",
+  "Parameters": {
+    "ImageUri": {"Type": "String", "Description": "ECR image URI by digest; must contain live-plan-run"},
+    "ApprovedAccountAlias": {"Type": "String", "AllowedPattern": "^[a-z0-9-]{1,32}$"},
+    "KiwoomRealSecretArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:secretsmanager:ap-northeast-2:[0-9]{12}:secret:stock-automation-live/kiwoom-real-[A-Za-z0-9]{6}$"
+    },
+    "LiveClusterArn": {"Type": "String", "AllowedPattern": "^arn:aws:ecs:ap-northeast-2:[0-9]{12}:cluster/stock-automation-live$"},
+    "LiveTaskDefinitionArn": {"Type": "String", "AllowedPattern": "^arn:aws:ecs:ap-northeast-2:[0-9]{12}:task-definition/stock-automation-live:[0-9]+$"},
+    "LiveExecutionRoleArn": {"Type": "String", "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/stock-live/stock-live-execution$"},
+    "LiveTaskRoleArn": {"Type": "String", "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/stock-live/stock-live-task$"},
+    "SubnetIds": {"Type": "List<AWS::EC2::Subnet::Id>", "Description": "Private subnet that egresses through the fixed-IP NAT (the paper subnet)"},
+    "SecurityGroupIds": {"Type": "List<AWS::EC2::SecurityGroup::Id>"},
+    "BaselineRunAt": {
+      "Type": "String", "Default": "",
+      "AllowedPattern": "^$|^20[0-9]{2}-[01][0-9]-[0-3][0-9]T(14:(4[3-9]|5[0-9])|15:0[0-9]):00$",
+      "Description": "KST one-time run of live-account-baseline (read only) inside the paper afternoon NAT window (14:40-16:10)"
+    },
+    "PlanId": {"Type": "String", "Default": "", "AllowedPattern": "^$|^PLAN-[0-9a-f]{16}$"},
+    "PlanRunAt": {
+      "Type": "String", "Default": "",
+      "AllowedPattern": "^$|^20[0-9]{2}-[01][0-9]-[0-3][0-9]T14:(4[3-9]|50):00$",
+      "Description": "KST one-time run of live-plan-run; equals the approved plan window start (window ends by 15:10)"
+    }
+  },
+  "Conditions": {
+    "HasBaseline": {"Fn::Not": [{"Fn::Equals": [{"Ref": "BaselineRunAt"}, ""]}]},
+    "HasPlan": {"Fn::And": [
+      {"Fn::Not": [{"Fn::Equals": [{"Ref": "PlanId"}, ""]}]},
+      {"Fn::Not": [{"Fn::Equals": [{"Ref": "PlanRunAt"}, ""]}]}
+    ]}
+  },
+  "Resources": {
+    "PlanTaskDefinition": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Condition": "HasPlan",
+      "Properties": {
+        "Tags": [{"Key": "Project", "Value": "stock-automation-live"}],
+        "Family": "stock-automation-live-broker-test",
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": ["FARGATE"],
+        "ExecutionRoleArn": {"Ref": "LiveExecutionRoleArn"},
+        "TaskRoleArn": {"Ref": "LiveTaskRoleArn"},
+        "Volumes": [{"Name": "runtime-tmp"}],
+        "ContainerDefinitions": [{
+          "Name": "stock-automation-live",
+          "Image": {"Ref": "ImageUri"},
+          "Essential": true,
+          "User": "65534:65534",
+          "ReadonlyRootFilesystem": true,
+          "LinuxParameters": {"Capabilities": {"Drop": ["ALL"]}, "InitProcessEnabled": true},
+          "MountPoints": [{"SourceVolume": "runtime-tmp", "ContainerPath": "/tmp", "ReadOnly": false}],
+          "Command": ["live-plan-run", "--plan-id", {"Ref": "PlanId"}, "--confirm", "RUN_APPROVED_BROKER_TEST_PLAN"],
+          "StopTimeout": 120,
+          "Environment": [
+            {"Name": "KIWOOM_MODE", "Value": "real"},
+            {"Name": "KIWOOM_TOKEN_STORE", "Value": "memory"},
+            {"Name": "LIVE_ORDER_ENABLED", "Value": "1"},
+            {"Name": "LIVE_ORDER_TABLE", "Value": "stock-automation-live"},
+            {"Name": "LIVE_APPROVED_ACCOUNT_ALIAS", "Value": {"Ref": "ApprovedAccountAlias"}},
+            {"Name": "LIVE_MAX_ORDER_AMOUNT", "Value": "100000"},
+            {"Name": "LIVE_MAX_TOTAL_EXPOSURE", "Value": "200000"},
+            {"Name": "LIVE_MAX_DAILY_LOSS", "Value": "5000"},
+            {"Name": "LIVE_MAX_OPEN_POSITIONS", "Value": "2"},
+            {"Name": "LIVE_MAX_DAILY_BUY_ORDERS_PER_CODE", "Value": "1"}
+          ],
+          "Secrets": [
+            {"Name": "APP_KEY", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:app_key::"}},
+            {"Name": "APP_SECRET", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:app_secret::"}},
+            {"Name": "KIWOOM_ACCOUNT_NUMBER", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:account_number::"}},
+            {"Name": "LIVE_ACCOUNT_FINGERPRINT_SALT", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:fingerprint_salt::"}},
+            {"Name": "LIVE_APPROVED_ACCOUNT_FINGERPRINT", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:approved_fingerprint::"}}
+          ],
+          "LogConfiguration": {
+            "LogDriver": "awslogs",
+            "Options": {
+              "awslogs-group": "/stock-automation/live",
+              "awslogs-region": {"Ref": "AWS::Region"},
+              "awslogs-stream-prefix": "broker-test"
+            }
+          }
+        }]
+      }
+    },
+    "SchedulerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Path": "/stock-live/",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": "scheduler.amazonaws.com"},
+            "Action": "sts:AssumeRole",
+            "Condition": {"StringEquals": {"aws:SourceAccount": {"Ref": "AWS::AccountId"}}}
+          }]
+        },
+        "Policies": [{
+          "PolicyName": "run-broker-test-tasks-only",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "RunOnlyTheseTasksOnTheLiveCluster",
+                "Effect": "Allow",
+                "Action": "ecs:RunTask",
+                "Resource": [
+                  {"Ref": "LiveTaskDefinitionArn"},
+                  {"Fn::If": ["HasPlan", {"Ref": "PlanTaskDefinition"}, {"Ref": "LiveTaskDefinitionArn"}]}
+                ],
+                "Condition": {"ArnEquals": {"ecs:cluster": {"Ref": "LiveClusterArn"}}}
+              },
+              {
+                "Sid": "PassOnlyTheLiveRoles",
+                "Effect": "Allow",
+                "Action": "iam:PassRole",
+                "Resource": [{"Ref": "LiveExecutionRoleArn"}, {"Ref": "LiveTaskRoleArn"}],
+                "Condition": {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}
+              }
+            ]
+          }
+        }]
+      }
+    },
+    "BaselineSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Condition": "HasBaseline",
+      "Properties": {
+        "Name": "stock-live-baseline-once",
+        "State": "ENABLED",
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": {"Fn::Sub": "at(${BaselineRunAt})"},
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "Target": {
+          "Arn": {"Ref": "LiveClusterArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "EcsParameters": {
+            "TaskDefinitionArn": {"Ref": "LiveTaskDefinitionArn"},
+            "LaunchType": "FARGATE",
+            "NetworkConfiguration": {"AwsvpcConfiguration": {
+              "AssignPublicIp": "DISABLED", "Subnets": {"Ref": "SubnetIds"}, "SecurityGroups": {"Ref": "SecurityGroupIds"}}}
+          },
+          "Input": {"Fn::Sub": "{\"containerOverrides\":[{\"name\":\"stock-automation-live\",\"command\":[\"live-account-baseline\",\"--account-alias\",\"${ApprovedAccountAlias}\",\"--confirm\",\"PROTECT_EXISTING_HOLDINGS\"]}]}"}
+        }
+      }
+    },
+    "PlanSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Condition": "HasPlan",
+      "Properties": {
+        "Name": "stock-live-broker-test-once",
+        "State": "ENABLED",
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": {"Fn::Sub": "at(${PlanRunAt})"},
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "Target": {
+          "Arn": {"Ref": "LiveClusterArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "EcsParameters": {
+            "TaskDefinitionArn": {"Ref": "PlanTaskDefinition"},
+            "LaunchType": "FARGATE",
+            "NetworkConfiguration": {"AwsvpcConfiguration": {
+              "AssignPublicIp": "DISABLED", "Subnets": {"Ref": "SubnetIds"}, "SecurityGroups": {"Ref": "SecurityGroupIds"}}}
+          }
+        }
+      }
+    }
+  }
+}
