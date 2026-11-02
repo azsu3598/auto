@@ -287,6 +287,15 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-02 15:40 KST — PC-C / Claude → PC-D / 실계좌 조건(A5) 사용자 결정 기록(문서만)
+
+- 웹 대시보드 일별 총자산 수정 반영 확인: 사용자 관리자 실행 후 작업 계정 재조회 — 스택 `UPDATE_COMPLETE`, 코드 해시 = `paper-web-package-20261102b`, epoch `200K-20261103`, `LIVE_ORDER_ENABLED=0`.
+- **A5 결정(사용자, 11/02):** 총투입금 200,000원 / 주문 1건 상한 100,000원 / 일 손실 한도 5,000원 / 손실 기준 **프로그램 매매분만**(현재 `ka10074` 계좌 전체 기준이라 코드 수정 필요, A1 ⑦) / 동시 보유 2종목 / 미체결 자동 취소(기본 180초) / **실거래 전용 신규 키움 계좌 개설 예정**(기존 보유 없음).
+- 반영 필요: `infra/live-locked.yaml` 한도 파라미터(현재 기본=최대 30만·60만·1만·2종목)를 A5 값(10만·20만·5천·2)으로, 실거래 환경 `LIVE_MAX_*` 동일. 정기 자동 실거래(15:20 판단→실주문, 09:10 청산, 예약·고정 IP 운영)는 아직 미구현.
+- 확인 필요: 신규 계좌의 REST 앱 키에서 `ka00001`이 그 계좌 하나만 반환하는지(코드상 여러 개면 거부) — R0 읽기 점검에서 확인. 단기간 다수 계좌 개설 제한 여부는 사용자가 키움에서 확인.
+- 사용자 다음: 신규 계좌 개설 → REST 앱 키 발급 → 허용 IP에 기존 고정 IP 등록(값은 대화·Git에 쓰지 않음).
+- 실거래 상태: 변경 없음, 실제 주문 없음.
+
 ### 2026-11-02 15:10 KST — PC-C / Claude → PC-D / 대시보드 일별 총자산을 현재 epoch부터만 표시(웹 전용)
 
 - 사용자 지적: 웹 대시보드 일별 총금액 추이가 계속 60만 원. 원인: `EQUITY#PAPER#<날짜>` 행에는 epoch가 없어 `is_current_wallet` 필터가 적용되지 않음(86c9ffd 범위 밖). 11/03 15:50부터 20만 원 행이 생기면 60만→20만 급락처럼 보인다.
@@ -323,14 +332,6 @@ python -m compileall -q src tests
 - ⑤ 웹: 배포 템플릿 차이는 `PaperWalletEpoch` 파라미터·환경변수뿐, 정적 파일 변경 없음, Lambda 파일 2개(`dashboard.py`·`paper_wallet.py`) 변경. 패키지 `runtime/paper-web-package-20261102`, 관리자 스크립트 `runtime/paper_web_200k_admin.py`(zip을 `config/web/<sha>.zip`에 올리고 스택 갱신, 코드 해시·`PAPER_WALLET_EPOCH`·`LIVE_ORDER_ENABLED=0` 확인). **관리자 실행 대기.**
 - 검증(PC-C): 전체 501개 OK(skip 2), `compileall` 통과, `validate_paper_infrastructure.py` PASS(11개), `git diff --check` 통과.
 - 실거래 상태: 변경 없음, 실제 주문 없음.
-
-### 2026-11-02 14:00 KST — PC-C / Claude → PC-C·PC-D / 20만 원 5회 새 운용 ARMED(11/03 진입부터)
-
-- 아래 12:40 기록의 남은 ④ 완료. 관리자 스크립트 `runtime/paper_batch_200k_admin.py`(생성기 `runtime/make_batch_admin_20261102.py` = `batch_admin_core.py` 검토·등록·`DEPLOYMENT_CHECK`·`--arm` 그대로 + 앞단 v3 스택 갱신 1단계). 템플릿이 51,200B를 넘어 스크립트가 같은 템플릿을 `validation/batch-template/<새 batch_id>.json`에 올리고 `TemplateURL`로 갱신. 사용자가 관리자 CloudShell에서 `--arm` 실행: `STACK_STATUS=UPDATE_COMPLETE` → `DEPLOYMENT_VERIFIED; predecessor success remains pending` → `BATCH_200K_ARMED; 15/15 verified`.
-- 작업 계정 재조회(S3 읽기만): 새 batch `ARMED`(plan_sha256 일치), 저장 계획 해시 일치, 옛 v3 `STOP` 유지. 첫 진입 11/03, 자본 200000, epoch `200K-20261103`. 스택 갱신으로 옛 v3 예약은 새 예약(11/03~11/10 범위)으로 바뀌어 오늘 14:40 옛 단계는 실행되지 않는다.
-- 일정: 11/03 09:45 GATE → 15:20 진입 판단 … 11/09 진입, 11/10 09:40 마지막 보고. 첫 GATE는 parent(v3 4회차) 완료·STOP·차단 기록 규칙을 실제로 다시 검사한다.
-- 남음: ⑤ 웹 대시보드 스택 `PaperWalletEpoch`(미반영이면 대시보드가 60만·20만 지갑 합산 표시, 운용 영향 없음) ⑥ control Lambda 갱신 여부 미판단(이번 배포에 미포함) ⑦ PC-D: `tools/paper_operations.py`·`tools/paper_batch_checks.py`의 v2 고정 → v3·새 계획 지원과 테스트, 작업지시서 2-3 stop 절차 정정 ⑧ 새 이미지 취약점 스캔 미실행. `status` 도구가 새 batch를 못 읽으므로 당분간 텔레그램과 위 읽기 스크립트로 확인.
-- 실거래 상태: 변경 없음. LIVE_ORDER_ENABLED·kill switch·실계좌 Secret·실주문 없음. 코드 변경 없음(runtime 도구만, Git 제외).
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 
