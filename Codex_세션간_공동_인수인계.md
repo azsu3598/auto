@@ -287,6 +287,16 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-02 16:05 KST — PC-C / Claude → PC-D / 실거래 A5 한도·검증 스택 템플릿·실거래 이미지·관리자 설정 스크립트
+
+- 사용자: 실거래 전용 신규 키움 계좌 개설, 실전 REST 앱 키 발급, 허용 IP에 AWS 고정 IP 등록(작업 계정 기록의 `ExpectedEgressIp`와 일치 확인, 값은 기록하지 않음). 집 PC IP 삭제 권장.
+- `8220d00`: `infra/live-locked.yaml` 한도를 A5로(주문 10만·총 20만·일손실 5천·2종목·종목당 1회, 기본=최대). 새 `infra/live-broker-test.yaml`: 잠긴 스택 옆 **삭제 가능한 임시 스택** — 1회 예약 `stock-live-baseline-once`(잠긴 작업 정의로 `live-account-baseline`, 주문 불가) 및 `stock-live-broker-test-once`(이 스택의 작업 정의만 `LIVE_ORDER_ENABLED=1`, 명령 `live-plan-run --plan-id <id> --confirm ...` 고정), 둘 다 `at()`·Asia/Seoul·재시도 0·공인 IP 없음·모의 사설 서브넷(NAT 14:40~16:10 창: 기준선 14:43~15:09, 계획 14:43~14:50). 스케줄러 역할은 실거래 클러스터의 두 작업 RunTask·두 실거래 역할 PassRole만. 테스트 `test_live_broker_test_infrastructure.py` 5개, `test_live_infrastructure` A5 1개, 검증 도구 템플릿 12개. 전체 523개 OK(skip 2), 인프라 검증 PASS(12).
+- 실거래 이미지: `8220d00` 빌드·ECR 게시·재다운로드 검증(소스 42개), 증거 `runtime/ecr-live-20261102-result.json`.
+- 관리자 스크립트 `runtime/live_setup_admin.py`(생성기 `make_live_setup_admin_20261102.py`): ① Secret `stock-automation-live/kiwoom-real` — App Key·Secret·계좌번호를 getpass로 입력, salt 자동 생성·지문 계산, 출력 없음, 있으면 덮어쓰지 않음 ② `stock-automation-live` 스택 생성(Secret 연결, `LIVE_ORDER_ENABLED=0`) ③ 비상정지 ON(기록 없음) 확인 ④ `stock-automation-live-broker-test` 스택 생성, **기준선만 2026-11-03 14:46**. **사용자 관리자 실행 대기.**
+- 확인 필요: 계좌번호 입력 형식(키움 REST 표시 숫자 그대로)이 `ka00001` `acctNo`와 같아야 지문이 만들어진다. 다르면 기준선 단계가 `broker account does not match`로 멈춘다(주문 없음) → Secret 수정 후 재시도. 11/03 모의 GATE가 실패해 NAT가 켜지지 않으면 기준선도 실패한다(안전).
+- 다음: 11/03 저녁 기준선 결과 확인 → 종목 2개 선정·계획 승인·비상정지 OFF·검증 스택에 PlanId/PlanRunAt(11/04 14:45) 갱신(관리자 스크립트 준비 예정). 신규 계좌에 예수금 입금 필요(시험 2주 매수분 + 여유).
+- 실거래 상태: AWS 변경 없음(스크립트만), 실제 주문 없음.
+
 ### 2026-11-02 15:40 KST — PC-C / Claude → PC-D / 실계좌 조건(A5) 사용자 결정 기록(문서만)
 
 - 웹 대시보드 일별 총자산 수정 반영 확인: 사용자 관리자 실행 후 작업 계정 재조회 — 스택 `UPDATE_COMPLETE`, 코드 해시 = `paper-web-package-20261102b`, epoch `200K-20261103`, `LIVE_ORDER_ENABLED=0`.
@@ -320,17 +330,6 @@ python -m compileall -q src tests
 
 - 사용자가 관리자 CloudShell에서 `runtime/paper_web_200k_admin.py` 실행: `WEB_STACK_STATUS=UPDATE_COMPLETE`, `WEB_EPOCH_UPDATED`. 작업 계정 재조회: 스택 `UPDATE_COMPLETE`, Lambda 코드 해시 = 새 패키지, `PAPER_WALLET_EPOCH=200K-20261103`, `LIVE_ORDER_ENABLED=0`. 정적 파일 변경 없음(재게시 안 함).
 - **사용자 제약(실거래 준비에 중요):** 평일에는 퇴근 후 저녁에만 작업 가능. 증권사 검증 계획 R1~R3(정규장 1주 주문·취소)를 사람이 장중에 승인·실행하는 현재 방식은 불가. PC-C 권장안: 전날 저녁 범위를 좁힌 사전 승인(종목·1주·가격 상한·실행 시각·주문 수) → 다음 날 장중 AWS 단발 실행 → 저녁 결과 확인. 현재 코드의 승인 유효 300초 구조를 바꾸는 **안전장치 설계 변경**이라 PC-D 설계·테스트와 사용자 별도 승인 필요. NXT 애프터마켓은 KRX 경로를 검증하지 못하고 NXT 주문 금지 규칙과 충돌해 비권장. 사용자 결정 미정, 11/10 판정 전까지.
-- 실거래 상태: 변경 없음, 실제 주문 없음.
-
-### 2026-11-02 14:40 KST — PC-C / Claude → PC-D / 운영 도구 v3 지원·이미지 스캔·웹 대시보드 준비
-
-- 사용자 요청 "다 진행": 아래 14:00 기록의 남은 ⑤~⑧.
-- ⑦ 코드: `tools/paper_operations.py` — `BATCH_STACKS`(v2·v3) 허용, `--batch-plan` 인자, 기본 batch 계획 `runtime/paper-batch-plan-20261102-200k.json`. `tools/paper_batch_checks.py` — 스택 이름 v2·v3 허용. 테스트 `test_paper_operations.test_v3_batch_stack_is_accepted_and_other_stacks_rejected`, `test_paper_batch_checks.test_only_the_v2_and_v3_batch_stacks_are_accepted` 추가. 실제 `status`(읽기만)로 새 batch `ARMED`·HALT/STOP 없음·지갑 `#200K-20261103` NOT_CREATED·서버 stopped 확인. 로컬 계획 파일 status를 `ARMED_IN_AWS`로 표시(Git 제외). **stop은 작업 계정 S3 쓰기 권한이 없어 여전히 관리자 필요** — 권한 추가 여부는 사용자 결정.
-- 작업지시서 머리에 11/02 실제 실행 결과·stop 권한 주의 추가.
-- ⑧ 스캔: grype 0.120.1, DB 2026-10-18 빌드(자동 갱신 끔), `runtime/grype-paper-20261102.json`. 고유 94(Critical 2·High 26·Medium 32·Low 9·Negligible 25) — 직전 배포 이미지(10/20) 스캔과 동일, 새 High/Critical 0. 최신 DB 재검사는 미실행.
-- ⑥ control Lambda: 배포 이후 변경(`fcf0930`)은 텔레그램 알림 한국어 설명뿐. 운용 중 서버 제어 함수 교체 위험이 더 커 **11/10 이후 반영**으로 판단.
-- ⑤ 웹: 배포 템플릿 차이는 `PaperWalletEpoch` 파라미터·환경변수뿐, 정적 파일 변경 없음, Lambda 파일 2개(`dashboard.py`·`paper_wallet.py`) 변경. 패키지 `runtime/paper-web-package-20261102`, 관리자 스크립트 `runtime/paper_web_200k_admin.py`(zip을 `config/web/<sha>.zip`에 올리고 스택 갱신, 코드 해시·`PAPER_WALLET_EPOCH`·`LIVE_ORDER_ENABLED=0` 확인). **관리자 실행 대기.**
-- 검증(PC-C): 전체 501개 OK(skip 2), `compileall` 통과, `validate_paper_infrastructure.py` PASS(11개), `git diff --check` 통과.
 - 실거래 상태: 변경 없음, 실제 주문 없음.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
