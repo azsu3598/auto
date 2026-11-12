@@ -53,7 +53,7 @@ class FakePlanDdb:
         expected = values.get(":approved", values.get(":running"))
         if item["status"] != expected or (":sha" in values and item["plan_sha256"] != values[":sha"]):
             raise ConditionalFailure()
-        new = values.get(":running") if ":approved" in values else values[":status"]
+        new = values[":running"] if ":approved" in values else values.get(":status", item["status"])
         item["status"] = new
         for token, field in ((":detail", "detail"), (":at", "updated_at")):
             if token in values:
@@ -320,6 +320,208 @@ class PlanCliTests(unittest.TestCase):
         with patch.dict(os.environ, {"LIVE_ORDER_ENABLED": "0"}):
             with self.assertRaisesRegex(RuntimeError, "LIVE_ORDER_ENABLED"):
                 live_cli.plan_run(SimpleNamespace(plan_id="PLAN-x", confirm="RUN_APPROVED_BROKER_TEST_PLAN", table=None))
+
+
+class PlanFailureCleanupTests(unittest.TestCase):
+    """A failed run has nobody watching it afterwards."""
+
+    def run_failing(self, script, p=None):
+        p = p or plan()
+        store = approved_store(p)
+        return run_plan(p, store.load(p.plan_id)[1], store, script.runtime()), store, p
+
+    def test_unfilled_buy_waits_long_enough_for_the_supervisor_to_cancel_it(self):
+        for seconds in (30, 60, 180):
+            with self.subTest(seconds=seconds):
+                script = Script(after={"R1": "CANCELLED", "R2": "ACKNOWLEDGED", "R3": "FILLED"})
+                self.run_failing(script, plan(cancel_after_seconds=seconds))
+                r2_waits = script.sleeps[1:]
+                self.assertGreater(sum(r2_waits), seconds)
+
+    def test_failed_run_sweeps_open_orders_and_lists_what_remains(self):
+        script = Script(after={"R1": "ACKNOWLEDGED", "R2": "FILLED", "R3": "FILLED"}, program=0)
+        calls = []
+        runtime = script.runtime()
+        runtime.supervise = lambda seconds: (calls.append(seconds), (False, ("SWEPT",)))[1]
+        runtime.open_orders = lambda: [{"intent_id": "I", "broker_order_no": "77"}]
+        p = plan()
+        store = approved_store(p)
+        evidence = run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        self.assertEqual("FAILED", evidence["status"])
+        self.assertEqual([1, 1], calls[-2:])
+        self.assertEqual([["SWEPT"], ["SWEPT"]], evidence["sweep"])
+        self.assertEqual([{"intent_id": "I", "broker_order_no": "77"}], evidence["open_orders"])
+        self.assertEqual({"111111": 0, "222222": 0}, evidence["program_quantity"])
+        self.assertTrue(evidence["kill_switch_on"])
+        self.assertEqual(1, script.kill_set)
+
+    def test_unexpected_exception_still_sweeps_and_keeps_only_its_type(self):
+        script = Script()
+        runtime = script.runtime()
+        calls = []
+
+        def supervise(seconds):
+            calls.append(seconds)
+            if len(calls) == 1:
+                raise ConnectionError("account 12345678 refused")
+            return False, ("SWEPT",)
+
+        runtime.supervise = supervise
+        p = plan()
+        store = approved_store(p)
+        with self.assertRaises(ConnectionError):
+            run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        loaded = store.load(p.plan_id)[1]
+        self.assertEqual("FAILED", loaded["status"])
+        self.assertIn('"stopped": "ConnectionError"', loaded["detail"])
+        self.assertNotIn("12345678", loaded["detail"])
+        self.assertEqual([60, 1, 1], calls)
+        self.assertEqual(1, script.kill_set)
+
+    def test_a_failing_sweep_still_finishes_the_plan(self):
+        script = Script(after={"R1": "ACKNOWLEDGED", "R2": "FILLED", "R3": "FILLED"})
+        runtime = script.runtime()
+        calls = []
+
+        def supervise(seconds):
+            calls.append(seconds)
+            if seconds == 1:
+                raise TimeoutError()
+            return False, ("OK",)
+
+        runtime.supervise = supervise
+        p = plan()
+        store = approved_store(p)
+        evidence = run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        self.assertEqual([["SWEEP_FAILED:TimeoutError"]] * 2, evidence["sweep"])
+        self.assertEqual("FAILED", store.load(p.plan_id)[1]["status"])
+
+    def test_sweep_stops_at_its_time_budget_and_interim_evidence_is_already_stored(self):
+        script = Script(after={"R1": "ACKNOWLEDGED", "R2": "FILLED", "R3": "FILLED"})
+        runtime = script.runtime()
+        details = []
+
+        def slow(seconds):
+            if seconds == 1:
+                details.append(store.load(p.plan_id)[1].get("detail", ""))
+                script.now += timedelta(seconds=240)
+            return False, ("SLOW",)
+
+        runtime.supervise = slow
+        p = plan()
+        store = approved_store(p)
+        evidence = run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        self.assertEqual([["SLOW"], ["SWEEP_BUDGET_SPENT"]], evidence["sweep"])
+        self.assertIn('"steps"', details[0])
+
+    def test_a_failed_finish_keeps_the_original_error_and_reports_the_evidence(self):
+        script = Script()
+        runtime = script.runtime()
+        reports = []
+        runtime.report = lambda evidence: reports.append(json.dumps(evidence))
+
+        def broken(_seconds):
+            raise ConnectionError("original")
+
+        runtime.supervise = broken
+        p = plan()
+        store = approved_store(p)
+        stored = store.load(p.plan_id)[1]
+        store.finish = patch.object(store, "finish", side_effect=TimeoutError()).start()
+        self.addCleanup(patch.stopall)
+        with self.assertRaises(ConnectionError):
+            run_plan(p, stored, store, runtime)
+        self.assertIn('"status": "FAILED"', reports[-2])
+        self.assertIn("TimeoutError", reports[-1])
+
+    def test_cleanup_is_shielded_before_anything_else_runs(self):
+        order = []
+        runtime = Script().runtime()
+        runtime.enter_cleanup = lambda: order.append("shield")
+        runtime.set_kill_switch_on = lambda: order.append("kill")
+        p = plan()
+        store = approved_store(p)
+        run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        self.assertEqual(["shield", "kill"], order)
+
+    def test_kill_switch_goes_on_before_the_sweep(self):
+        order = []
+        script = Script(after={"R1": "ACKNOWLEDGED", "R2": "FILLED", "R3": "FILLED"})
+        runtime = script.runtime()
+        runtime.set_kill_switch_on = lambda: order.append("kill")
+        runtime.supervise = lambda seconds: (order.append(seconds), (False, ()))[1]
+        p = plan()
+        store = approved_store(p)
+        run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        self.assertEqual(["kill", 1, 1], order[-3:])
+
+    def test_interrupted_run_keeps_the_exit_type_as_evidence(self):
+        script = Script()
+        runtime = script.runtime()
+        stops = []
+
+        def stopped(_seconds):
+            # The first stop request only: cleanup ignores the later ones.
+            if not stops:
+                stops.append(1)
+                raise SystemExit(143)
+            return False, ()
+
+        runtime.supervise = stopped
+        p = plan()
+        store = approved_store(p)
+        with self.assertRaises(SystemExit):
+            run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        self.assertIn('"stopped": "SystemExit"', store.load(p.plan_id)[1]["detail"])
+
+    def test_completed_run_does_not_sweep(self):
+        evidence, _store, _p = self.run_failing(Script())
+        self.assertEqual("COMPLETED", evidence["status"])
+        self.assertNotIn("sweep", evidence)
+
+    def test_kill_switch_write_is_retried_and_a_failure_is_recorded(self):
+        script = Script()
+        runtime = script.runtime()
+        attempts = []
+
+        def flaky():
+            attempts.append(1)
+            if len(attempts) < 3:
+                raise ConnectionError()
+
+        runtime.set_kill_switch_on = flaky
+        p = plan()
+        store = approved_store(p)
+        self.assertTrue(run_plan(p, store.load(p.plan_id)[1], store, runtime)["kill_switch_on"])
+        self.assertEqual(3, len(attempts))
+
+        def broken():
+            raise ConnectionError()
+
+        p = plan(cancel_code="333333")
+        store = approved_store(p)
+        runtime = Script().runtime()
+        runtime.set_kill_switch_on = broken
+        self.assertFalse(run_plan(p, store.load(p.plan_id)[1], store, runtime)["kill_switch_on"])
+        self.assertEqual("COMPLETED", store.load(p.plan_id)[1]["status"])
+
+    def test_buy_cap_does_not_block_the_sell_that_exits(self):
+        script = Script()
+        runtime = script.runtime()
+        prices = {"111111": 3_000, "222222": 3_000}
+
+        def quote(code):
+            price = prices[code]
+            if script.submitted and script.submitted[-1][0] == "R2":
+                price = 6_000  # above max_limit_price 5,000 after the buy filled
+            return script.now, price
+
+        runtime.quote = quote
+        p = plan()
+        store = approved_store(p)
+        evidence = run_plan(p, store.load(p.plan_id)[1], store, runtime)
+        self.assertEqual("COMPLETED", evidence["status"])
+        self.assertEqual("R3", script.submitted[-1][0])
 
 
 if __name__ == "__main__":

@@ -95,6 +95,8 @@ def write_markdown_report(
     ]
     if decision.decision == DecisionType.BUY and decision.position:
         p = decision.position
+        gap5 = decision.gap_loss_5pct if decision.gap_loss_5pct is not None else p.gap_loss_5pct
+        gap10 = decision.gap_loss_10pct if decision.gap_loss_10pct is not None else p.gap_loss_10pct
         lines.extend([
             f"**AI 모의매수: {p.name}({p.code})**",
             "",
@@ -105,8 +107,10 @@ def write_markdown_report(
             f"- 손절 방식: `{p.stop_mode.value}`",
             f"- 손절가 / 비상 하드 스톱: {p.stop_price:,}원 / {p.emergency_stop:,}원",
             f"- 1차 / 2차 목표가: {p.target1:,}원 / {p.target2:,}원",
-            "- 실제 주문은 전송하지 않음",
         ])
+        if gap5 is not None and gap10 is not None:
+            lines.append(f"- 시가 갭 손실(비용 포함): -5% {gap5:,}원 / -10% {gap10:,}원")
+        lines.append("- 실제 주문은 전송하지 않음")
     else:
         lines.extend([
             "**NO_TRADE**",
@@ -138,7 +142,11 @@ def write_markdown_report(
                 "",
                 f"- 소속 시장: {q.market or '확인 불가'}",
                 f"- 종가 위치: 일중 범위 상단 {q.close_strength * 100:.1f}%",
-                f"- 거래량: 전일 대비 {q.volume_ratio:.2f}배",
+                (
+                    f"- 거래량: 20일 평균(경과시간 보정) 대비 {q.volume_ratio:.2f}배"
+                    if q.average_volume20
+                    else f"- 거래량: 전일 대비 {q.volume_ratio:.2f}배"
+                ),
                 f"- 일봉 이평: 5일 {q.ma5:,.0f} / 20일 {q.ma20:,.0f}"
                 + (f" / 60일 {q.ma60:,.0f}" if q.ma60 is not None else "")
                 + (f" / 120일 {q.ma120:,.0f}" if q.ma120 is not None else ""),

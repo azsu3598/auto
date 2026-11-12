@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any
 
@@ -27,6 +27,18 @@ class ExitAction(StrEnum):
     FULL_PROFIT = "FULL_PROFIT"
     STOP_LOSS = "STOP_LOSS"
     SCHEDULED_EXIT = "SCHEDULED_EXIT"
+
+
+REGULAR_SESSION_MINUTES = 390  # KRX 09:00-15:30
+_KST = timezone(timedelta(hours=9))
+
+
+def session_elapsed_fraction(observed_at: datetime) -> float:
+    """Elapsed share of the KRX regular session, clamped to [0.05, 1.0]."""
+    if observed_at.tzinfo is not None:
+        observed_at = observed_at.astimezone(_KST)
+    minutes = (observed_at.hour - 9) * 60 + observed_at.minute + observed_at.second / 60
+    return min(1.0, max(0.05, minutes / REGULAR_SESSION_MINUTES))
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +85,8 @@ class Quote:
     reclaimed_five_min_ma20: bool | None = None
     breakout_level: float | None = None
     breakout_holds: bool | None = None
+    # Mean daily volume of the 20 sessions before today (closing-v0.3.1).
+    average_volume20: int | None = None
 
     @property
     def close_strength(self) -> float:
@@ -83,6 +97,16 @@ class Quote:
 
     @property
     def volume_ratio(self) -> float:
+        """Today's volume against the volume expected by the observation time.
+
+        With ``average_volume20`` the partial-day volume is compared with the
+        20-session mean scaled by the elapsed share of the 09:00-15:30 session,
+        so a 14:50 quote is not measured against a full previous day. Older
+        snapshots without the field keep the previous-day comparison.
+        """
+        if self.average_volume20 is not None and self.average_volume20 > 0:
+            expected = self.average_volume20 * session_elapsed_fraction(self.observed_at)
+            return self.volume / expected if expected > 0 else 0.0
         if self.previous_volume <= 0:
             return 0.0
         return self.volume / self.previous_volume
@@ -124,6 +148,8 @@ class Position:
     target1: int
     target2: int
     status: str = "OPEN"
+    gap_loss_5pct: int | None = None
+    gap_loss_10pct: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -147,6 +173,8 @@ class Decision:
     candidates: tuple[Candidate, ...] = ()
     reason_codes: tuple[str, ...] = ()
     notes: str = ""
+    gap_loss_5pct: int | None = None
+    gap_loss_10pct: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -159,6 +187,16 @@ class Decision:
             "starting_cash": self.starting_cash,
             "remaining_cash": self.remaining_cash,
             "position": self.position.to_dict() if self.position else None,
+            "gap_loss_5pct": (
+                self.gap_loss_5pct
+                if self.gap_loss_5pct is not None
+                else (self.position.gap_loss_5pct if self.position else None)
+            ),
+            "gap_loss_10pct": (
+                self.gap_loss_10pct
+                if self.gap_loss_10pct is not None
+                else (self.position.gap_loss_10pct if self.position else None)
+            ),
             "candidates": [
                 {
                     "code": c.quote.code,

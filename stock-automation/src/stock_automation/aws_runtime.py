@@ -30,6 +30,7 @@ from .backtest_io import replay_case_from_dict
 from .day_trade import DayTradeDecisionType, DayTradeEngine
 from .learning import (
     TuningPolicy,
+    champion_matches_code,
     config_from_champion,
     tune_strategy,
     write_paper_champion,
@@ -1748,10 +1749,16 @@ def _run_tuning(*, s3, notifier, bucket: str, now: datetime) -> int:
     outcomes = []
     for session in (Session.KRX_1520, Session.NXT_1955):
         cases = _list_replay_cases(s3, bucket, session, maximum_cases)
-        base = StrategyConfig(session=session)
+        base = StrategyConfig(
+            session=session,
+            buy_fee_bps=costs.buy_fee_bps,
+            sell_fee_bps=costs.sell_fee_bps,
+            sell_tax_bps=costs.sell_tax_bps,
+        )
         champion_key = f"config/rules/{session.value}.json"
         current = _load_optional_json(s3, bucket, champion_key)
-        if current:
+        # A champion tuned on older engine logic is ignored, not deleted.
+        if current and champion_matches_code(base, current):
             base = config_from_champion(base, current)
         result = tune_strategy(
             cases,
@@ -2002,13 +2009,23 @@ def _run_worker() -> int:
 
     if phase not in {"ENTRY_1520", "ENTRY_NXT_1955"}:
         raise RuntimeError(f"unsupported RUN_PHASE: {phase}")
-    base_config = StrategyConfig(session=session)
+    costs = _runtime_costs()
+    base_config = StrategyConfig(
+        session=session,
+        buy_fee_bps=costs.buy_fee_bps,
+        sell_fee_bps=costs.sell_fee_bps,
+        sell_tax_bps=costs.sell_tax_bps,
+    )
     champion_key = os.getenv("PAPER_CHAMPION_KEY", f"config/rules/{session.value}.json")
     champion = _load_optional_json(s3, bucket, champion_key)
-    active_config = config_from_champion(base_config, champion) if champion else base_config
+    # A champion tuned on older engine logic is ignored, not deleted.
+    active_config = (
+        config_from_champion(base_config, champion)
+        if champion and champion_matches_code(base_config, champion)
+        else base_config
+    )
     wallet_key = paper_wallet_key("CLOSING_BET", session)
     available_cash = _load_or_create_wallet(ddb, table, wallet_key, cash, now)
-    costs = _runtime_costs()
     decision = ClosingBetEngine(active_config).evaluate(
         snapshot,
         cash=available_cash,

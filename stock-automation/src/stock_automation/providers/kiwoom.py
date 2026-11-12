@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from statistics import fmean
 from typing import Any, Protocol
 
 from ..indicators import Bar, atr, compute_features, rsi, sma
@@ -590,6 +591,8 @@ class KiwoomSnapshotBuilder:
         if len(five_bars) < 25:
             raise ValueError("at least 25 same-session five-minute bars are required")
         technical = compute_features(daily_bars, five_bars)
+        prior_volumes = [bar.volume for bar in daily_bars if not bar.timestamp.startswith(date_prefix)][-20:]
+        average_volume20 = int(fmean(prior_volumes)) if len(prior_volumes) == 20 else None
 
         price = int(_number(condition.get("cur_prc", ranked.get("cur_prc"))))
         observed_at = self._observed_at(condition, captured_at)
@@ -658,6 +661,7 @@ class KiwoomSnapshotBuilder:
             recent_resistance=technical.recent_resistance,
             vwap=technical.vwap,
             five_min_volume_ratio=technical.five_min_volume_ratio,
+            average_volume20=average_volume20,
             last_hour_return_pct=technical.last_hour_return_pct,
             last_fifteen_min_return_pct=technical.last_fifteen_min_return_pct,
             higher_lows=technical.higher_lows,

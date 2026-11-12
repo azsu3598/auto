@@ -119,8 +119,14 @@ class ClosingBetEngineTests(unittest.TestCase):
         self.assertLessEqual(decision.position.invested_amount, 240_000)
         self.assertIn("PAPER_EXECUTION_ONLY", decision.reason_codes)
 
-    def test_krx_strategy_excludes_nxt_eligible_stock(self):
+    def test_krx_strategy_evaluates_nxt_eligible_stock_by_default(self):
         decision = ClosingBetEngine().evaluate(
+            snapshot(quote(nxt_eligible=True)), cash=600_000
+        )
+        self.assertEqual(DecisionType.BUY, decision.decision)
+
+    def test_krx_strategy_can_still_exclude_nxt_eligible_stock(self):
+        decision = ClosingBetEngine(StrategyConfig(exclude_nxt_eligible_in_krx=True)).evaluate(
             snapshot(quote(nxt_eligible=True)), cash=600_000
         )
         self.assertEqual(DecisionType.NO_TRADE, decision.decision)
@@ -147,7 +153,7 @@ class ClosingBetEngineTests(unittest.TestCase):
         self.assertEqual(DecisionType.NO_TRADE, decision.decision)
 
     def test_rejection_reasons_name_first_failed_filter_per_code(self):
-        engine = ClosingBetEngine()
+        engine = ClosingBetEngine(StrategyConfig(exclude_nxt_eligible_in_krx=True))
         snap = snapshot(
             quote(code="000001"),
             quote(code="000002", trading_value=1_000_000_000),
@@ -318,6 +324,222 @@ class ClosingBetEngineTests(unittest.TestCase):
         weak = ClosingBetEngine().rank_candidates(weak_snapshot)[0]
         self.assertLess(weak.score, normal.score)
         self.assertIn("MARKET_WEAKNESS", weak.risks)
+
+
+class VolumeRatioV031Tests(unittest.TestCase):
+    """closing-v0.3.1: partial-day volume against the time-scaled 20-day mean."""
+
+    def test_without_average_keeps_previous_day_ratio(self):
+        q = quote(volume=1_800_000, previous_volume=1_000_000)
+        self.assertAlmostEqual(1.8, q.volume_ratio)
+
+    def test_average_is_scaled_by_elapsed_session_time(self):
+        q = quote(
+            observed_at=datetime(2026, 10, 6, 14, 50, tzinfo=KST),
+            volume=900_000,
+            previous_volume=3_000_000,
+            average_volume20=1_000_000,
+        )
+        # 14:50 is 350 of 390 regular-session minutes.
+        self.assertAlmostEqual(900_000 / (1_000_000 * 350 / 390), q.volume_ratio)
+
+    def test_big_previous_day_no_longer_rejects_a_normal_active_day(self):
+        engine = ClosingBetEngine()
+        old_way = quote(volume=1_800_000, previous_volume=3_000_000)
+        new_way = quote(volume=1_800_000, previous_volume=3_000_000, average_volume20=1_200_000)
+        self.assertEqual("LOW_VOLUME_RATIO", engine.rejection_reason(snapshot(old_way), old_way))
+        self.assertIsNone(engine.rejection_reason(snapshot(new_way), new_way))
+
+    def test_below_normal_volume_is_still_rejected(self):
+        engine = ClosingBetEngine()
+        q = quote(volume=800_000, previous_volume=500_000, average_volume20=1_000_000)
+        self.assertEqual("LOW_VOLUME_RATIO", engine.rejection_reason(snapshot(q), q))
+
+    def test_elapsed_fraction_is_clamped(self):
+        from stock_automation.models import session_elapsed_fraction
+
+        self.assertEqual(0.05, session_elapsed_fraction(datetime(2026, 10, 6, 8, 30, tzinfo=KST)))
+        self.assertEqual(1.0, session_elapsed_fraction(datetime(2026, 10, 6, 19, 55, tzinfo=KST)))
+
+    def test_elapsed_fraction_uses_kst_for_utc_timestamps(self):
+        from stock_automation.models import session_elapsed_fraction
+
+        # 05:50 UTC is 14:50 KST.
+        utc = datetime(2026, 10, 6, 5, 50, tzinfo=timezone.utc)
+        self.assertAlmostEqual(350 / 390, session_elapsed_fraction(utc))
+
+    def test_rule_version_is_bumped(self):
+        self.assertEqual("closing-v0.3.2", StrategyConfig().rule_version)
+
+
+class CostAwareSizingAndGapLossV032Tests(unittest.TestCase):
+    """closing-v0.3.2: round-trip cost deduction in sizing and gap-loss display."""
+
+    def test_zero_cost_matches_legacy_build_position_plan(self):
+        from stock_automation.risk import build_position_plan
+
+        for price, support in ((2_000, 1_950), (5_000, 4_875), (20_000, 19_400), (50_000, 48_750)):
+            with self.subTest(price=price):
+                plan = build_position_plan(
+                    cash=200_000,
+                    entry_price=price,
+                    support_price=support,
+                    max_allocation_pct=0.40,
+                    max_loss=3_300,
+                )
+                explicit_zero = build_position_plan(
+                    cash=200_000,
+                    entry_price=price,
+                    support_price=support,
+                    max_allocation_pct=0.40,
+                    max_loss=3_300,
+                    buy_cost_bps=0.0,
+                    sell_cost_bps=0.0,
+                )
+                self.assertEqual(plan, explicit_zero)
+                hard_risk = price - plan.emergency_stop
+                self.assertEqual(min(80_000 // price, 3_300 // hard_risk), plan.quantity)
+                self.assertEqual(hard_risk * plan.quantity, plan.risk_amount)
+
+    def test_cost_rates_keep_risk_within_budget_and_never_increase_quantity(self):
+        from math import ceil
+        from stock_automation.risk import build_position_plan
+
+        boundary_prices = (
+            1_999, 2_000, 2_005,
+            4_995, 5_000, 5_010,
+            10_000,
+            19_990, 20_000, 20_050,
+            30_000,
+            49_950, 50_000, 50_100,
+        )
+        for price in boundary_prices:
+            support = int(price * 0.975)
+            with self.subTest(price=price):
+                zero_plan = build_position_plan(
+                    cash=200_000,
+                    entry_price=price,
+                    support_price=support,
+                    max_allocation_pct=0.40,
+                    max_loss=3_300,
+                )
+                cost_plan = build_position_plan(
+                    cash=200_000,
+                    entry_price=price,
+                    support_price=support,
+                    max_allocation_pct=0.40,
+                    max_loss=3_300,
+                    buy_cost_bps=1.5,
+                    sell_cost_bps=21.5,
+                )
+                self.assertIsNotNone(zero_plan)
+                self.assertIsNotNone(cost_plan)
+                self.assertLessEqual(cost_plan.quantity, zero_plan.quantity)
+                self.assertLessEqual(cost_plan.risk_amount, 3_300)
+                per_share_cost = (
+                    ceil(price * 1.5 / 10_000) + ceil(cost_plan.emergency_stop * 21.5 / 10_000)
+                )
+                expected_risk = ((price - cost_plan.emergency_stop) + per_share_cost) * cost_plan.quantity
+                self.assertEqual(expected_risk, cost_plan.risk_amount)
+
+    def test_cost_reduces_quantity_when_zero_cost_would_exceed_budget_after_fees(self):
+        # At 5,000 KRW: price risk = 225 (14 shares = 3,150 without costs, but +12 KRW/share
+        # cost would be 14 * 237 = 3,318 > 3,300). Cost-aware sizing reduces to 13 shares (3,081).
+        q = quote(
+            price=5_000,
+            open_price=4_800,
+            high_price=5_050,
+            low_price=4_750,
+            ma5=4_850,
+            ma20=4_700,
+            ma120=4_500,
+            five_min_ma20=4_920,
+            support_price=4_875,
+            best_ask=5_000,
+            best_bid=4_995,
+        )
+        zero_cfg = StrategyConfig(buy_fee_bps=0.0, sell_fee_bps=0.0, sell_tax_bps=0.0)
+        zero_dec = ClosingBetEngine(zero_cfg).evaluate(snapshot(q), cash=200_000)
+        cost_dec = ClosingBetEngine().evaluate(snapshot(q), cash=200_000)
+        self.assertEqual(14, zero_dec.position.quantity)
+        self.assertEqual(13, cost_dec.position.quantity)
+
+    def test_cost_pushing_single_share_over_max_loss_returns_position_size_zero(self):
+        # At 72,000 KRW: emergency_stop = 68,800, price risk = 3,200 <= 3,300,
+        # but per-share cost = ceil(10.8) + ceil(147.92) = 11 + 148 = 159 -> total 3,359 > 3,300.
+        q = quote(
+            price=72_000,
+            open_price=70_000,
+            high_price=72_500,
+            low_price=69_500,
+            ma5=70_000,
+            ma20=68_000,
+            ma120=65_000,
+            five_min_ma20=71_000,
+            support_price=70_200,
+            best_ask=72_000,
+            best_bid=71_900,
+        )
+        decision = ClosingBetEngine().evaluate(snapshot(q), cash=200_000)
+        self.assertEqual(DecisionType.NO_TRADE, decision.decision)
+        self.assertEqual(("POSITION_SIZE_ZERO",), decision.reason_codes)
+
+    def test_gap_losses_match_formula_and_appear_in_decision_dict(self):
+        from math import ceil
+
+        decision = ClosingBetEngine().evaluate(snapshot(quote()), cash=200_000)
+        self.assertEqual(DecisionType.BUY, decision.decision)
+        p = decision.position
+        invested = p.quantity * p.entry_price
+        expected_5 = (
+            ceil(invested * 0.05)
+            + ceil(invested * 1.5 / 10_000)
+            + ceil(invested * 0.95 * 21.5 / 10_000)
+        )
+        expected_10 = (
+            ceil(invested * 0.10)
+            + ceil(invested * 1.5 / 10_000)
+            + ceil(invested * 0.90 * 21.5 / 10_000)
+        )
+        self.assertEqual(expected_5, decision.gap_loss_5pct)
+        self.assertEqual(expected_10, decision.gap_loss_10pct)
+        self.assertEqual(expected_5, p.gap_loss_5pct)
+        self.assertEqual(expected_10, p.gap_loss_10pct)
+        payload = decision.to_dict()
+        self.assertEqual(expected_5, payload["gap_loss_5pct"])
+        self.assertEqual(expected_10, payload["gap_loss_10pct"])
+
+    def test_legacy_position_and_snapshot_records_load_without_new_fields(self):
+        from stock_automation.io import snapshot_from_dict
+        from stock_automation.models import Position, StopMode
+
+        legacy_pos = {
+            "position_id": "POS-LEGACY",
+            "strategy": "CLOSING_BET",
+            "session": Session.KRX_1520,
+            "code": "123456",
+            "name": "구형포지션",
+            "entry_at": datetime(2026, 10, 6, 15, 20, tzinfo=KST),
+            "entry_price": 20_000,
+            "quantity": 3,
+            "invested_amount": 60_000,
+            "stop_mode": StopMode.FIVE_MIN_CONFIRMED,
+            "stop_price": 19_400,
+            "emergency_stop": 19_100,
+            "target1": 20_900,
+            "target2": 21_500,
+            "status": "OPEN",
+        }
+        loaded_pos = Position(**legacy_pos)
+        self.assertIsNone(loaded_pos.gap_loss_5pct)
+        self.assertIsNone(loaded_pos.gap_loss_10pct)
+
+        raw_snap = json.loads(
+            Path(__file__).resolve().parents[1].joinpath("examples/krx_snapshot.json").read_text(encoding="utf-8")
+        )
+        loaded_snap = snapshot_from_dict(raw_snap)
+        self.assertGreater(len(loaded_snap.quotes), 0)
+        self.assertIsNone(loaded_snap.quotes[0].average_volume20)
 
 
 if __name__ == "__main__":

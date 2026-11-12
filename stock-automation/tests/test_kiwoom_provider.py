@@ -307,6 +307,8 @@ class KiwoomProviderTests(unittest.TestCase):
         self.assertEqual("KOSPI", quote.market)
         self.assertEqual(120_000_000, quote.institution_net)
         self.assertEqual(35_000_000, quote.program_net)
+        # 20 sessions before 2026-10-06; today's partial bar is excluded.
+        self.assertEqual(1_000_000, quote.average_volume20)
 
     def test_same_session_vwap_excludes_previous_day_bars(self):
         snapshot = KiwoomSnapshotBuilder(MixedSessionClient()).build(

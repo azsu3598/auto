@@ -3,14 +3,15 @@ from __future__ import annotations
 import unittest
 
 from stock_automation.config import StrategyConfig
-from stock_automation.learning import config_from_champion
+from stock_automation.learning import champion_matches_code, config_from_champion
 
 
 class ChampionConfigTests(unittest.TestCase):
     def payload(self):
         return {
             "mode": "PAPER_ONLY",
-            "rule_version": "closing-v0.2-learned",
+            "rule_version": "closing-v0.3.2-learned",
+            "base_rule_version": "closing-v0.3.2",
             "session": "KRX_1520",
             "parameters": {
                 "minimum_score": 62.0,
@@ -23,7 +24,7 @@ class ChampionConfigTests(unittest.TestCase):
 
     def test_loads_validated_paper_champion(self):
         config = config_from_champion(StrategyConfig(), self.payload())
-        self.assertEqual("closing-v0.2-learned", config.rule_version)
+        self.assertEqual("closing-v0.3.2-learned", config.rule_version)
         self.assertEqual(0.66, config.minimum_close_strength)
 
     def test_rejects_live_mode_or_unsafe_range(self):
@@ -35,6 +36,17 @@ class ChampionConfigTests(unittest.TestCase):
         unsafe["parameters"]["minimum_score"] = 10
         with self.assertRaisesRegex(ValueError, "safety envelope"):
             config_from_champion(StrategyConfig(), unsafe)
+
+    def test_rejects_champion_tuned_on_older_engine_logic(self):
+        legacy = self.payload()
+        del legacy["base_rule_version"]
+        older = self.payload()
+        older["base_rule_version"] = "closing-v0.3"
+        for payload in (legacy, older):
+            self.assertFalse(champion_matches_code(StrategyConfig(), payload))
+            with self.assertRaisesRegex(ValueError, "base version"):
+                config_from_champion(StrategyConfig(), payload)
+        self.assertTrue(champion_matches_code(StrategyConfig(), self.payload()))
 
 
 if __name__ == "__main__":

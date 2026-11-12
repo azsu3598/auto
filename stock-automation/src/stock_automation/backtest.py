@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from math import floor
@@ -129,7 +129,15 @@ def replay_decision(
     cash: int,
     costs: TradingCosts,
 ) -> ReplayResult:
-    decision = engine.evaluate(case.snapshot, cash=cash)
+    cost_engine = ClosingBetEngine(
+        replace(
+            engine.config,
+            buy_fee_bps=costs.buy_fee_bps,
+            sell_fee_bps=costs.sell_fee_bps,
+            sell_tax_bps=costs.sell_tax_bps,
+        )
+    )
+    decision = cost_engine.evaluate(case.snapshot, cash=cash)
     if decision.decision == DecisionType.NO_TRADE or decision.position is None:
         return ReplayResult(
             event_id=decision.event_id,

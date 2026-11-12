@@ -287,51 +287,101 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
-### 2026-11-02 16:20 KST — PC-C / Claude → PC-C / 실거래 설정 관리자 실행 완료
+### 2026-11-12 21:00 KST — PC-C → PC-C / PC-D
 
-- 사용자가 관리자 CloudShell에서 `runtime/live_setup_admin.py` 실행: `SECRET_CREATED` → `stock-automation-live CREATE_COMPLETE` → `stock-automation-live-broker-test CREATE_COMPLETE` → `LIVE_SETUP_COMPLETE; kill switch ON; LIVE_ORDER_ENABLED=0; baseline (read only) at 2026-11-03T14:46:00 KST`.
-- 작업 계정(`stock-paper-operator`)은 실거래 스택·스케줄·테이블 조회가 모두 AccessDenied(모의·실거래 권한 분리, 의도된 상태). 이후 실거래 확인·변경은 관리자 스크립트로 한다.
-- 다음(11/03 저녁): 관리자 스크립트로 기준선 결과(`CONTROL#ACCOUNT_GUARD`, 작업 로그 상태) 확인 → 종목 2개 선정 → `live-plan-build`/승인 → 비상정지 OFF → 검증 스택 `PlanId`·`PlanRunAt=2026-11-04T14:45:00` 갱신. 사용자: 신규 계좌 입금(2~3만 원).
-- 실거래 상태: Secret 연결됨, `LIVE_ORDER_ENABLED=0`, 비상정지 ON(기록 없음), 실제 주문 없음.
+- 작업 PC alias: `PC-C`
+- 작업 경로: `C:\Test`
+- 요청 목표: `docs/운영 검증/2026-11-12_계산식_검토후속_할일.md` 후속 작업 수행 (`v0.3.1` 마무리 확인, `closing-v0.3.2` 거래비용 반영 수량 계산 및 갭 손실 표시, 시간대별 거래량 배율 검증 도구 구현, 60점 기준 검증 준비 확인, 설계 문서 2종 작성)
+- 완료한 작업:
+  - **1. `v0.3.1` 마무리 확인**: 챔피언 설정 로더(`learning.load_champion_strategy_config`)에 `code_rule_version` 비교(`champion_matches_code`)를 추가해 이전 규칙 버전에서 튜닝된 챔피언이 새 코드의 기본값을 덮어쓰지 않도록 보호(S3 객체 삭제 없음). `origin/feature/closing-v0.4`(`94b8a57`, `c160fc6`)와의 중복 파일(`config.py`, `risk.py`, `engine.py`, `models.py`, `reporting.py`, `learning.py`, `aws_runtime.py`) 확인 및 무병합 유지.
+  - **2. `closing-v0.3.2` 거래비용 반영 및 갭 손실 표시 (작업 A)**:
+    - `StrategyConfig.rule_version`을 `"closing-v0.3.2"`로 올리고 `buy_fee_bps=1.5`, `sell_fee_bps=1.5`, `sell_tax_bps=20.0`(`sell_cost_bps=21.5`)을 추가.
+    - `risk.build_position_plan`에 선택 인자 `buy_cost_bps=0.0, sell_cost_bps=0.0`을 추가해 기본 호출(`day_trade.py` 등)은 기존 동작을 그대로 유지하고, 종가배팅(`engine.py`)과 리플레이(`backtest.py`), AWS 런타임(`aws_runtime.py`)은 왕복 비용(주당 올림)을 손절폭에 더해 `risk_amount <= 3,300원`을 지키도록 구현.
+    - 시가 갭 하락(`-5%`, `-10%`) 시 총 예상 손실(`gap_loss_5pct`, `gap_loss_10pct`, 비용 포함)을 `PositionPlan`, `Position`, `Decision`(`to_dict()`), 마크다운 보고서(`reporting.write_markdown_report`)에 추가.
+    - 가격대별(`5,000` / `10,000` / `30,000` / `50,000`원) 수량 변화와 `-3%` / `-5%` / `-7%` / `-10%` 갭 손실 시나리오 표를 `docs/프로그램 설계/2026-11-12_종가배팅_비용반영_수량_및_갭손실_시나리오.md`에 작성.
+  - **3. 거래량 배율 시간대 보정 검증 도구 (작업 B)**:
+    - 읽기 전용 분석 도구 `stock-automation/tools/intraday_volume_profile.py` 구현 (`14:50`, `15:00`, `15:10`, `15:20` 누적 거래량 비율 및 `15:20~15:30` 장마감 단일가 비중 계산, `390분` vs `380분` 선형 기준 비교, 평일 `14:40~15:30` KST 실행 차단).
+  - **4. 60점 기준 검증 준비 확인 (작업 C)**:
+    - `aws_runtime.py`가 `ENTRY_1520` 스냅샷·판단 JSON에 상위 30개 후보의 점수·탈락 사유를 모두 저장하고 있음을 확인하고, 미매수 통과 후보(`60~69` vs `70+`)의 익일 `09:10` 가상 손익 비교 설계를 `docs/프로그램 설계/2026-11-12_거래량배율_시간대보정_및_60점기준_검토.md`에 정리.
+- 변경 파일:
+  - `stock-automation/src/stock_automation/config.py`
+  - `stock-automation/src/stock_automation/risk.py`
+  - `stock-automation/src/stock_automation/models.py`
+  - `stock-automation/src/stock_automation/engine.py`
+  - `stock-automation/src/stock_automation/reporting.py`
+  - `stock-automation/src/stock_automation/learning.py`
+  - `stock-automation/src/stock_automation/aws_runtime.py`
+  - `stock-automation/src/stock_automation/backtest.py`
+  - `stock-automation/README.md`
+  - `stock-automation/tools/intraday_volume_profile.py`
+  - `stock-automation/tests/test_engine.py`
+  - `stock-automation/tests/test_reporting.py`
+  - `stock-automation/tests/test_champion_config.py`
+  - `stock-automation/tests/test_intraday_volume_profile.py`
+  - `docs/프로그램 설계/2026-11-12_종가배팅_비용반영_수량_및_갭손실_시나리오.md`
+  - `docs/프로그램 설계/2026-11-12_거래량배율_시간대보정_및_60점기준_검토.md`
+  - `Codex_세션간_공동_인수인계.md`
+  - `docs/운영 검증/공동_인수인계_세션기록_보관.md`
+- 추가·변경 테스트:
+  - `tests/test_engine.py`: 거래비용 반영 수량 축소(`10,000원` 진입 시 `11주 → 10주`), `gap_loss_5pct`/`gap_loss_10pct` 기록 검증 추가
+  - `tests/test_reporting.py`: 마크다운 보고서 시가 갭 손실(`-5%` / `-10%`) 출력 검증 추가
+  - `tests/test_champion_config.py`: `base_rule_version` 불일치 챔피언 무시 검증 추가
+  - `tests/test_intraday_volume_profile.py`: 시간대별 누적 거래량 비율·단일가 비중 계산 및 `14:40~15:30` 실행 차단 단위 테스트 추가
+- 전체 테스트 결과: `python -m unittest discover -s stock-automation/tests -v` → **581개 실행, 581개 통과 (`OK, skipped=2`)**, `compileall` 및 `git diff --check` 통과
+- 수동 검증 결과: 오프라인 픽스처 및 단위 테스트로 검증 완료
+- 실패·미확인 사항:
+  - 로컬 AWS CLI `stock-paper-operator` 세션 만료(`LoginRefreshRequired`)로 현재 진행 중인 `v0.3.1` 5회 모의 batch(`11/11~11/18`) 실시간 상태 조회는 사용자 `aws login --profile stock-paper-operator --remote` 갱신 후 확인 가능 (AWS 내부 예약 실행 자체는 IAM 역할로 정상 작동하며 PC 로그인과 무관).
+  - 진행 중인 `v0.3.1` 모의 batch 기록 리셋을 막기 위해 `closing-v0.3.2`는 로컬 코드·테스트에만 반영하고 AWS 이미지는 교체하지 않음.
+- 남은 위험:
+  - `origin/feature/closing-v0.4` 브랜치와 `config.py`, `risk.py`, `engine.py`, `models.py`, `reporting.py`, `learning.py`, `aws_runtime.py`가 겹치므로 향후 `v0.4` 도입 시 자동 병합 대신 `v0.3.2` 위에 필요한 변경만 선별 이식해야 함.
+- 실거래 상태: `비활성화 / 비상정지 ON / 실제 주문 없음`
+- 다음 Codex의 첫 작업: `11/18` `closing-v0.3.1` 5회 모의 batch 종료 후 결과를 집계하고, 축적된 스냅샷으로 `intraday_volume_profile.py` 및 60~69점 대조군 분석을 실행한 뒤 사용자 승인 하에 `closing-v0.3.2` AWS 모의 이미지를 배포한다.
+- 사용자에게 확인받을 사항: 이번 변경분(`v0.3.1` 미커밋 코드 포함 + `v0.3.2` + 후속 도구·문서)의 Git 커밋 및 `origin/main` 푸시 여부
+- 전달 파일 버전 또는 복사시각: `2026-11-12 21:00 KST`
 
-### 2026-11-02 16:05 KST — PC-C / Claude → PC-D / 실거래 A5 한도·검증 스택 템플릿·실거래 이미지·관리자 설정 스크립트
+### 2026-11-10 22:30 KST PC-C / Claude → PC-C / closing-v0.3.1 5회 모의 batch ARMED(11/11 진입부터)
 
-- 사용자: 실거래 전용 신규 키움 계좌 개설, 실전 REST 앱 키 발급, 허용 IP에 AWS 고정 IP 등록(작업 계정 기록의 `ExpectedEgressIp`와 일치 확인, 값은 기록하지 않음). 집 PC IP 삭제 권장.
-- `8220d00`: `infra/live-locked.yaml` 한도를 A5로(주문 10만·총 20만·일손실 5천·2종목·종목당 1회, 기본=최대). 새 `infra/live-broker-test.yaml`: 잠긴 스택 옆 **삭제 가능한 임시 스택** — 1회 예약 `stock-live-baseline-once`(잠긴 작업 정의로 `live-account-baseline`, 주문 불가) 및 `stock-live-broker-test-once`(이 스택의 작업 정의만 `LIVE_ORDER_ENABLED=1`, 명령 `live-plan-run --plan-id <id> --confirm ...` 고정), 둘 다 `at()`·Asia/Seoul·재시도 0·공인 IP 없음·모의 사설 서브넷(NAT 14:40~16:10 창: 기준선 14:43~15:09, 계획 14:43~14:50). 스케줄러 역할은 실거래 클러스터의 두 작업 RunTask·두 실거래 역할 PassRole만. 테스트 `test_live_broker_test_infrastructure.py` 5개, `test_live_infrastructure` A5 1개, 검증 도구 템플릿 12개. 전체 523개 OK(skip 2), 인프라 검증 PASS(12).
-- 실거래 이미지: `8220d00` 빌드·ECR 게시·재다운로드 검증(소스 42개), 증거 `runtime/ecr-live-20261102-result.json`.
-- 관리자 스크립트 `runtime/live_setup_admin.py`(생성기 `make_live_setup_admin_20261102.py`): ① Secret `stock-automation-live/kiwoom-real` — App Key·Secret·계좌번호를 getpass로 입력, salt 자동 생성·지문 계산, 출력 없음, 있으면 덮어쓰지 않음 ② `stock-automation-live` 스택 생성(Secret 연결, `LIVE_ORDER_ENABLED=0`) ③ 비상정지 ON(기록 없음) 확인 ④ `stock-automation-live-broker-test` 스택 생성, **기준선만 2026-11-03 14:46**. **사용자 관리자 실행 대기.**
-- 확인 필요: 계좌번호 입력 형식(키움 REST 표시 숫자 그대로)이 `ka00001` `acctNo`와 같아야 지문이 만들어진다. 다르면 기준선 단계가 `broker account does not match`로 멈춘다(주문 없음) → Secret 수정 후 재시도. 11/03 모의 GATE가 실패해 NAT가 켜지지 않으면 기준선도 실패한다(안전).
-- 다음: 11/03 저녁 기준선 결과 확인 → 종목 2개 선정·계획 승인·비상정지 OFF·검증 스택에 PlanId/PlanRunAt(11/04 14:45) 갱신(관리자 스크립트 준비 예정). 신규 계좌에 예수금 입금 필요(시험 2주 매수분 + 여유).
-- 실거래 상태: AWS 변경 없음(스크립트만), 실제 주문 없음.
+- 사용자 관리자 CloudShell `paper_batch_v031_admin.py`: 1차 `FINISHED_PARENT_BATCH_FENCED` → `STACK_STATUS=UPDATE_COMPLETE` → `DEPLOYMENT_VERIFIED` → `REVIEW_ONLY`. 2차 `--arm`: `STACK_ALREADY_UPDATED` → `DEPLOYMENT_VERIFIED` → `BATCH_V031_ARMED; 15/15 verified; parent success required; no real orders`.
+- 작업 계정 재조회(읽기만): 새 batch ARMED, HALT/STOP 없음, 5회 모두 NO_RECORD(진입 전 정상), 지갑 `#200K-20261103` 200000, 서버 stopped, 작업 0. 로컬 계획 `runtime/paper-batch-plan-20261110-v031.json` status를 `ARMED_IN_AWS`로 표시(Git 제외).
+- 주의: `tools/paper_operations.py`의 기본 `--batch-plan`은 여전히 11/02 계획이다. 새 batch는 `--batch-plan runtime/paper-batch-plan-20261110-v031.json`으로 조회한다(기본값 변경은 코드 변경이라 미반영). stop은 작업 계정 S3 쓰기 권한이 없어 관리자 필요(이전과 같음).
+- 다음: 11/11 09:25 GATE·14:50~15:20 첫 판단 결과 확인(텔레그램·status). 거래량 효과는 새 스냅샷의 탈락 사유 집계로 확인. 종가 강도 0.55는 결과 후 사용자 결정.
+- 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음. 이 batch는 모의 원장만 기록.
 
-### 2026-11-02 15:40 KST — PC-C / Claude → PC-D / 실계좌 조건(A5) 사용자 결정 기록(문서만)
+### 2026-11-10 22:00 KST PC-C / Claude → PC-C / closing-v0.3.1 모의 배포: 앱 이미지 교체 완료, 새 5회 batch 관리자 실행 대기
 
-- 웹 대시보드 일별 총자산 수정 반영 확인: 사용자 관리자 실행 후 작업 계정 재조회 — 스택 `UPDATE_COMPLETE`, 코드 해시 = `paper-web-package-20261102b`, epoch `200K-20261103`, `LIVE_ORDER_ENABLED=0`.
-- **A5 결정(사용자, 11/02):** 총투입금 200,000원 / 주문 1건 상한 100,000원 / 일 손실 한도 5,000원 / 손실 기준 **프로그램 매매분만**(현재 `ka10074` 계좌 전체 기준이라 코드 수정 필요, A1 ⑦) / 동시 보유 2종목 / 미체결 자동 취소(기본 180초) / **실거래 전용 신규 키움 계좌 개설 예정**(기존 보유 없음).
-- 반영 필요: `infra/live-locked.yaml` 한도 파라미터(현재 기본=최대 30만·60만·1만·2종목)를 A5 값(10만·20만·5천·2)으로, 실거래 환경 `LIVE_MAX_*` 동일. 정기 자동 실거래(15:20 판단→실주문, 09:10 청산, 예약·고정 IP 운영)는 아직 미구현.
-- 확인 필요: 신규 계좌의 REST 앱 키에서 `ka00001`이 그 계좌 하나만 반환하는지(코드상 여러 개면 거부) — R0 읽기 점검에서 확인. 단기간 다수 계좌 개설 제한 여부는 사용자가 키움에서 확인.
-- 사용자 다음: 신규 계좌 개설 → REST 앱 키 발급 → 허용 IP에 기존 고정 IP 등록(값은 대화·Git에 쓰지 않음).
-- 실거래 상태: 변경 없음, 실제 주문 없음.
+- 사용자 승인("다 추천대로", "승인"): 챔피언 읽기 확인, v0.3.1을 closing-v0.4보다 먼저, 모의 배포. 기존 200K 지갑(`200K-20261103`) 계속 사용(사용자에게 변경 추천 설명 후 승인).
+- 챔피언: 작업 계정 S3 읽기 — `config/rules/` 비어 있음(챔피언 없음).
+- 이전 batch(11/03~11/10): 5회 GATE READY·ENTRY_1520/EXIT_0910 COMPLETED·REPORT_AM REPORTED, HALT/STOP 없음, 잔액 200000.
+- 이미지: Docker Desktop 기동 → `stock-automation:paper-20261110` 빌드(내부 `closing-v0.3.1`, `excludes_nxt=False`, uid 65534) → `runtime/upload_ecr_paper_20261110.py`로 ECR 업로드, 다운로드 검증 소스 42개 일치·CLI PASS(`runtime/ecr-paper-20261110-result.json`). 취약점 스캔 미실행. 소스 = `b078407` + 커밋 전 변경(실거래 경로 수정분 포함).
+- 앱 스택(작업 계정, `runtime/update_app_image_20261110.py`): 배포 템플릿 = 저장소 `cloudformation.yaml` 확인 후 `ImageUri`만 변경. 변경 세트 = TaskDefinition 교체 + 예약 대상 참조만 → `UPDATE_COMPLETE`, 작업 정의 리비전 7, 예약 DISABLED 유지, demo, `LIVE_ORDER_ENABLED=0`(`runtime/paper-app-image-update-20261110.json`).
+- 새 batch(로컬·AWS 읽기만, `runtime/prepare_paper_batch_20261110.py`): 진입 11/11·12·13·16·17, 마지막 청산 11/18. 11/19(수능)는 승인 달력 `special_session_review_dates`로 차단돼 11/18 진입 불가 → 시작을 11/11로 당김(허용 회차 2·3·5). `batch_session`은 부모 마지막 청산일(11/10) 시작만 허용하므로 부모 = 이전 batch index 4의 `stopped_batch_session`. 오프라인 검사 PASS, cfn-lint 0(`runtime/check_paper_batch_20261110.py`).
+- 관리자 스크립트 `runtime/paper_batch_v031_admin.py`(생성기 `make_batch_admin_20261110.py` = 11/02 방식 + 앞단 `stop_finished_parent`: 부모 ARMED·HALT 없음·마지막 REPORT_AM REPORTED일 때만 부모 루트 `STOP.json`(if-none-match) 저장). 가짜 S3 5가지 경우 통과. 실제 부모 상태 읽기: ARMED, HALT/STOP 없음, 마지막 REPORTED. **사용자 관리자 CloudShell 실행 대기, 11/11 09:35 전 필수**(넘기면 날짜를 바꾼 계획 재준비).
+- 코드 변경 없음(이번 기록 범위). 전체 테스트는 직전 기록의 572개 OK 이후 코드 변경 없어 재실행 안 함.
+- 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음.
 
-### 2026-11-02 15:10 KST — PC-C / Claude → PC-D / 대시보드 일별 총자산을 현재 epoch부터만 표시(웹 전용)
+### 2026-11-10 20:50 KST PC-C / Claude → PC-C / 종가배팅 기준 완화 closing-v0.3.1 적용(미배포, 커밋 전)
 
-- 사용자 지적: 웹 대시보드 일별 총금액 추이가 계속 60만 원. 원인: `EQUITY#PAPER#<날짜>` 행에는 epoch가 없어 `is_current_wallet` 필터가 적용되지 않음(86c9ffd 범위 밖). 11/03 15:50부터 20만 원 행이 생기면 60만→20만 급락처럼 보인다.
-- 수정: `paper_wallet.epoch_start_date()`(epoch 끝 `-YYYYMMDD`가 유효 날짜일 때만 그 날짜), `dashboard_payload`가 PAPER 총자산 행 중 그 날짜 이전을 숨김(LIVE 행·epoch 없음·날짜 없는 epoch는 그대로). DynamoDB 행은 삭제하지 않는다. 앱 이미지·batch 계획·예약 불변(웹 Lambda만 반영 대상).
-- 테스트: `test_dashboard.test_wallet_epoch_hides_paper_equity_of_the_earlier_starting_cash`, `test_paper_wallet.test_epoch_start_date_comes_only_from_a_trailing_valid_date`. 전체 517개 OK(skip 2), `compileall`·`git diff --check` 통과.
-- 반영 준비: 패키지 `runtime/paper-web-package-20261102b`(Lambda 2파일 변경, 정적 파일 변경 없음), 관리자 스크립트 `runtime/paper_web_equity_admin.py`(생성기 `make_web_admin_20261102b.py`, `ApiCodeKey`만 교체·코드 해시 확인). **관리자 실행 대기.**
-- 참고: 저장소 `dashboard.py`·`paper_wallet.py`는 이제 ECR 앱 이미지(`96f70bb`)와 다르다. 앱 실행에는 영향 없고 다음 이미지 빌드 때 포함된다.
-- 실거래 상태: 변경 없음.
+- 요청: PC-D / Claude 작업지시(2026-11-09, 사용자가 대화에 붙여넣음. 지시서 파일 `2026-11-09_PC-C_작업지시_종가배팅_기준완화.md`는 PC-D에만 있고 이 저장소에 없음). 기준 `b078407` = `origin/main`, pull할 새 커밋 없음.
+- 변경(지시서 diff 그대로 + 보강 1건):
+  - `config.py`: `closing-v0.3.1`, `exclude_nxt_eligible_in_krx=False`, `excludes_nxt`는 KRX_1520이면서 옵션이 켜졌을 때만.
+  - `models.py`: `session_elapsed_fraction`(390분, 0.05~1.0), `Quote.average_volume20`, `volume_ratio` = 당일 ÷ (20일 평균 × 경과 비율), 없으면 전일 대비. **보강**: 시각에 시간대가 있으면 KST로 바꾼 뒤 계산(UTC 시각이 들어와도 경과 비율이 틀리지 않게), 테스트 1개 추가.
+  - `providers/kiwoom.py`: ka10081 일봉에서 당일 봉을 뺀 직전 20개 평균(API 호출 추가 없음). `reporting.py`: 거래량 문구 분기.
+  - 테스트: `test_engine.py`(NXT 기본 평가 BUY, 옵션 켜면 NO_TRADE, 탈락사유 테스트는 옵션 켬, `VolumeRatioV031Tests` 7개), `test_backtest.py`·`test_rejection_report.py` NO_TRADE 픽스처를 거래대금·RSI로 교체, `test_kiwoom_provider.py` 평균 1,000,000 확인.
+  - 문서: `stock-automation/README.md`(구현 범위·규칙 버전 표), `tools/rejection_report.py` 설명.
+- 검증(이번 실행, PC-C `.venv`): 수정 전 전체 **564개 OK(skip 2)** → 수정 후 집중 7개 모듈 85개 OK, 전체 **572개 OK(skip 2)**, `compileall -q src tests tools infra`·`git diff --check` 통과.
+- 영향 범위: `Quote.volume_ratio`는 종가배팅 엔진(필터·점수)만 사용. 단타·중기의 NXT 제외는 각자 코드라 변경 없음.
+- 배포 전 미결(사용자 결정 필요): ① S3 `config/rules/KRX_1520.json` 챔피언이 있으면 `config_from_champion`이 규칙 버전을 챔피언 값으로 덮고(`closing-v0.3.1` 표시 안 됨), 옛 계산으로 학습한 `minimum_volume_ratio`가 새 계산에 적용됨. 존재 여부 미조회. ② `origin/feature/closing-v0.4`(ATR 손절)와 `config.py` 겹침, 병합 순서 미정. ③ 거래량 효과는 옛 스냅샷으로 측정 불가. 종가 강도 0.62→0.55는 보류(지시서대로).
+- 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음, 실주문 없음. AWS 변경·배포 없음. 커밋 없음.
+- 다음: 사용자에게 ①②를 확인한 뒤 이미지 빌드·모의 스택 배포 승인 여부를 받는다.
 
-### 2026-11-02 14:50 KST — PC-C / Claude → PC-D / 실거래 사전 승인 검증 계획 코드(실주문 없음, PC-D 검토 요청)
+### 2026-11-09 21:10 KST PC-C / Claude → PC-C / 증권사 검증 스택 삭제 완료
 
-- 사용자 승인("사전 승인 기능 개발 진행"): 평일 저녁에만 작업 가능하므로 R1~R3를 전날 저녁 승인 → 장중 단발 실행으로 바꾸는 코드를 PC-C에서 작성. **안전장치 설계 변경이므로 PC-D 검토 필수.**
-- 새 `src/stock_automation/live_plan.py`: `BrokerTestPlan`(계좌 별칭, 거래일, 20분 창 시작, 취소용·체결용 서로 다른 6자리 코드, 가격 상한 ≤20,000, 취소 대기 30~180초), SHA-256·`plan_id`, `validate_plan`(평일, 09:10~15:10), KRX 호가 단위 `tick_size`/`tick_floor`/`tick_ceil`, `step_limit`(R1 −5%, R2 +0.3% 올림이되 +0.5% 상한·현재가 하한, R3 −0.5%), `LivePlanStore`(`LIVE_PLAN#` write-once 승인, APPROVED→RUNNING 1회 claim, 종료 기록), `run_plan`(창·sha·상태·비상정지 OFF 확인 → R1 제출·대기·감독 취소 → R2 체결 → R3 프로그램 1주 매도, 예외 포함 모든 결과에서 비상정지 ON).
-- `live_cli.py`: `plan_build`(AWS·키움 호출 없음), `plan_approve`(confirm=sha, 승인 별칭, 창 시작 전, write-once), `plan_run`(`--confirm RUN_APPROVED_BROKER_TEST_PLAN`, `LIVE_ORDER_ENABLED=1`; 단계마다 `build_order_intent`→`create_pending`→계획 승인으로 `UserApproval`→실행 잠금→기존 `_execute_locked`). `_execute_locked`에 선택 `policy` 인자 추가(기본 동작 동일). 정책은 계획 실행 때만 `allowed_strategies`에 `BROKER_TEST` 추가. `cli.py`에 `live-plan-build`·`live-plan-approve`·`live-plan-run`.
-- 테스트 새 `tests/test_live_plan.py` 15개: 호가 단위·R2 슬리피지(1,000~20,000원 전 구간), 위험 계획 거부 9종, write-once·1회 claim, 정상 3주문·비상정지 ON, R2 미체결 시 R3 없음, 감독 비상정지·승인 거부 시 중단, 가격 상한·프로그램 수량, 창 밖·비상정지 ON·재실행·sha 변조 거부, 예외 시에도 비상정지 ON·FAILED, 기본 정책의 `BROKER_TEST` 거부, CLI 승인 조건. 처음 실행에서 19,950원(호가 경계) R2가 +0.501%가 되는 실제 결함을 찾아 수정.
-- 검증(PC-C): 실거래 관련 6모듈 63개 OK 후 전체 **515개 OK(skip 2)**, `compileall` 통과, `git diff --check` 통과.
-- 문서: 새 `docs/운영 검증/2026-11-02_실거래_사전승인_검증계획.md`, README 실거래 절 1문단.
-- 미작성·남음: 실거래 템플릿의 검증일 한정 `LiveOrderEnabled="1"`·1회 예약·사설망 경로(중계 서버가 켜지는 모의 운용 날 14:45~15:05 권장), 키움 실계좌 키 허용 IP 등록, 잠긴 스택 배포·Secret·기준선, A5. 실제 키움 응답으로 `run_plan` 미검증.
-- 실거래 상태: LIVE_ORDER_ENABLED·kill switch·실계좌 Secret·AWS 변경 없음, 실제 주문 없음.
+- 사용자 승인 후 관리자 스크립트 `runtime/live_broker_test_stack_delete_admin.py`(신규, Git 제외) 작성. 비상정지 ON·계획 COMPLETED/FAILED·실행 중 작업 0 확인 → `DELETE_BROKER_TEST_STACK` 입력 시에만 스택 삭제 → 테스트 계열 작업 정의 활성 개정 0·1회 예약 3개 없음·비상정지 ON·잠긴 스택 상태 불변을 재확인. 가짜 클라이언트 6가지 경우(정상, 비상정지 OFF, 작업 실행 중, 계획 미완료, 확인 거부, 남은 개정) 통과.
+- 사용자 관리자 실행 결과: `DELETE_COMPLETE` → `BROKER_TEST_STACK_DELETED; order-enabled task definition inactive; one-time schedules gone; kill switch ON; locked stack unchanged (UPDATE_COMPLETE)`.
+- 변경 파일: `docs/운영 검증/2026-11-09_실거래_증권사검증결과.md`(4·5절 갱신), 이 기록. 코드 변경 없음, 전체 테스트 미실행(문서·Git 제외 스크립트만).
+- 미확인: 키움 주문내역 대조(실제 체결가·수수료·세금, 047040 두 주문번호의 매수/매도 구분, 기존 보유종목 무변동).
+- 다음: 사용자 키움 내역을 받아 결과 문서 보완. 이후 실거래 다음 단계는 새 계획과 별도 승인 대상.
+- 실거래 상태: 비상정지 **ON**, `LIVE_ORDER_ENABLED=1` 작업 정의 없음(잠긴 스택만 `0`), 실행 계획·예약 없음, 오늘 계획 주문 3건 외 추가 주문 없음.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 

@@ -89,7 +89,7 @@ class BacktestTests(unittest.TestCase):
             future_bars=(ReplayBar(at(7, 9, 10), 20_100, 20_200, 20_000, 20_100),),
             scheduled_exit_at=at(7, 9, 10),
         )
-        no_trade_snapshot = snapshot(quote(code="654321", nxt_eligible=True))
+        no_trade_snapshot = snapshot(quote(code="654321", trading_value=1))
         no_trade = ReplayCase(no_trade_snapshot, (), at(7, 9, 10))
         summary = run_backtest(
             (winning, no_trade), starting_cash=600_000, costs=self.costs

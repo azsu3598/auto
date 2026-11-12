@@ -165,7 +165,26 @@ class LiveOrderExecutor:
                 broker_order_no=None,
                 detail=reason,
             )
-        self.store.acknowledge(order, updated_at=submitted_at)
+        # In the task log before any write: the broker holds a live order now.
+        print(json.dumps({"status": "BROKER_ACCEPTED", "intent_id": intent.intent_id,
+                          "broker_order_no": order.broker_order_no}))
+        try:
+            self.store.acknowledge(order, updated_at=submitted_at)
+        except Exception as exc:
+            reason = (
+                f"{type(exc).__name__}: broker order {order.broker_order_no} accepted "
+                "but not recorded; reconcile before retry"
+            )
+            try:
+                self.store.mark_uncertain(intent.intent_id, reason=reason, updated_at=submitted_at)
+            except Exception as second:
+                reason = f"{reason}; ledger not updated ({type(second).__name__})"
+            return LiveExecutionResult(
+                intent_id=intent.intent_id,
+                state=LiveOrderState.UNCERTAIN,
+                broker_order_no=order.broker_order_no,
+                detail=reason,
+            )
         return LiveExecutionResult(
             intent_id=intent.intent_id,
             state=LiveOrderState.ACKNOWLEDGED,
@@ -803,12 +822,23 @@ class LiveOrderSupervisor:
 
         mismatches: dict[str, tuple[int, int]] = {}
         try:
-            actual_holdings = self.broker.holdings(exchange=self.exchange)
-            program_positions = self.store.program_positions()
             protected = guard.protected_holdings if guard else {}
-            mismatches = holding_mismatches(
-                actual_holdings, protected, program_positions
-            )
+            mismatches = self._holding_mismatches(protected)
+            racing = [
+                stored.broker_order for stored in active
+                if stored.broker_order is not None
+                and stored.state not in AMBIGUOUS_STATES
+                and stored.intent.code in mismatches
+            ]
+            if mismatches and {order.code for order in racing} == set(mismatches):
+                # A fill can land between the order and holdings reads, so read
+                # the order again first; a mismatch that survives this is real.
+                for order in racing:
+                    self.store.reconcile_fill(
+                        order, self.broker.order_status(order, checked_at=checked_at)
+                    )
+                actions.append("HOLDINGS_RECHECKED")
+                mismatches = self._holding_mismatches(protected)
         except Exception as exc:
             activate_kill = True
             actions.append(f"HOLDINGS_CHECK_FAILED:{type(exc).__name__}")
@@ -826,6 +856,14 @@ class LiveOrderSupervisor:
             actions=tuple(actions),
             holding_mismatches=mismatches,
             kill_switch_activated=activate_kill,
+        )
+
+
+    def _holding_mismatches(self, protected: dict[str, int]) -> dict[str, tuple[int, int]]:
+        return holding_mismatches(
+            self.broker.holdings(exchange=self.exchange),
+            protected,
+            self.store.program_positions(),
         )
 
 

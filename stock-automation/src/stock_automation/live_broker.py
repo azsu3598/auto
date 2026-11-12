@@ -62,6 +62,9 @@ class BrokerCancellation:
     requested_at: datetime
 
 
+ORDER_NUMBER_DIGITS = 7
+
+
 class KiwoomLiveBroker:
     """Minimal domestic-stock live broker using documented Kiwoom REST TRs.
 
@@ -70,9 +73,12 @@ class KiwoomLiveBroker:
     A timeout after submission is an unknown state, not permission to resend.
     """
 
-    def __init__(self, client: KiwoomOrderClient, *, account_alias: str) -> None:
+    def __init__(self, client: KiwoomOrderClient, *, account_alias: str,
+                 read_client: KiwoomOrderClient | None = None) -> None:
         if not account_alias.strip():
             raise ValueError("account_alias is required")
+        # Account reads may retry; orders and cancellations always use `client`.
+        self.read_client = read_client or client
         self.client = client
         self.account_alias = account_alias.strip()
 
@@ -152,12 +158,9 @@ class KiwoomLiveBroker:
             },
             "acnt_ord_cntr_prps_dtl",
         )
+        rows = [row for row in rows if isinstance(row, dict)]
         match = next(
-            (
-                row for row in rows
-                if isinstance(row, dict)
-                and str(row.get("ord_no", "")).strip() == order.broker_order_no
-            ),
+            (row for row in rows if _same_order_no(row.get("ord_no"), order.broker_order_no)),
             None,
         )
         if match is None:
@@ -171,15 +174,24 @@ class KiwoomLiveBroker:
                 checked_at=checked_at,
             )
         filled = _integer(match.get("cntr_qty"))
-        remaining = _integer(match.get("ord_remnq"))
         ordered = _integer(match.get("ord_qty")) or order.quantity
+        status_text = str(match.get("acpt_tp") or match.get("io_tp_nm") or "UNKNOWN")
+        # kt10003 issues a new order number, so a cancellation is its own row. Only
+        # a confirmed one closes the order: a terminal CANCELLED ignores later fills.
+        if any(_confirmed_cancellation(row, order.broker_order_no) for row in rows):
+            status_text = "취소"
+        remaining = _integer(match.get("ord_remnq"))
+        closed = any(token in status_text for token in ("취소", "거부"))
+        if remaining == 0 and filled < ordered and not closed:
+            # An unconfirmed row can show 0; only a closed order has nothing left.
+            remaining = ordered - filled
         return BrokerOrderStatus(
             broker_order_no=order.broker_order_no,
             ordered_quantity=ordered,
             filled_quantity=filled,
             remaining_quantity=remaining,
             average_fill_price=_integer(match.get("cntr_uv")) or None,
-            status_text=str(match.get("acpt_tp") or match.get("io_tp_nm") or "UNKNOWN"),
+            status_text=status_text,
             checked_at=checked_at,
         )
 
@@ -200,7 +212,7 @@ class KiwoomLiveBroker:
             path="/api/dostk/ordr",
             body={
                 "dmst_stex_tp": order.exchange,
-                "orig_ord_no": order.broker_order_no,
+                "orig_ord_no": order.broker_order_no.zfill(ORDER_NUMBER_DIGITS),
                 "stk_cd": order.code,
                 "cncl_qty": str(quantity),
             },
@@ -333,7 +345,7 @@ class KiwoomLiveBroker:
         cont_yn = None
         next_key = None
         for _ in range(MAX_ACCOUNT_PAGES):
-            response = self.client.fetch_page(
+            response = self.read_client.fetch_page(
                 api_id=api_id,
                 path="/api/dostk/acnt",
                 body=body,
@@ -352,7 +364,7 @@ class KiwoomLiveBroker:
         )
 
     def _single(self, api_id: str, body: dict[str, str]) -> dict[str, Any]:
-        response = self.client.fetch_page(
+        response = self.read_client.fetch_page(
             api_id=api_id,
             path="/api/dostk/acnt",
             body=body,
@@ -365,6 +377,19 @@ def _ensure_success(body: dict[str, Any]) -> None:
     code = body.get("return_code")
     if code not in (None, 0, "0"):
         raise RuntimeError(f"Kiwoom API error {code}: {body.get('return_msg', '')}")
+
+
+def _same_order_no(left: Any, right: Any) -> bool:
+    """Kiwoom pads order numbers differently between order and query responses."""
+    left_no, right_no = (str(value or "").strip().lstrip("0") for value in (left, right))
+    return bool(left_no) and left_no == right_no
+
+
+def _confirmed_cancellation(row: dict[str, Any], broker_order_no: str) -> bool:
+    if not _same_order_no(row.get("ori_ord"), broker_order_no):
+        return False
+    labels = "".join(str(row.get(key, "")) for key in ("mdfy_cncl", "io_tp_nm", "acpt_tp"))
+    return "취소" in labels and "거부" not in labels and _integer(row.get("cnfm_qty")) > 0
 
 
 def _code(row: dict[str, Any]) -> str:

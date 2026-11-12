@@ -19,7 +19,10 @@ class ReportingTests(unittest.TestCase):
             report = write_markdown_report(root / "reports", snap, decision)
             events = root / "events.csv"
             append_training_event(events, snap, decision)
-            self.assertIn("AI 모의매수", report.read_text(encoding="utf-8"))
+            report_text = report.read_text(encoding="utf-8")
+            self.assertIn("AI 모의매수", report_text)
+            self.assertIn("시가 갭 손실(비용 포함): -5%", report_text)
+            self.assertIn("/ -10%", report_text)
             with events.open(encoding="utf-8", newline="") as handle:
                 rows = list(csv.DictReader(handle))
             self.assertEqual(1, len(rows))

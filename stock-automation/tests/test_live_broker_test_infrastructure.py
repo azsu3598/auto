@@ -67,10 +67,34 @@ class BrokerTestInfrastructureTests(unittest.TestCase):
             self.assertNotIn(forbidden, types)
         self.assertNotIn("paper", json.dumps(self.t).replace("paper subnet", "").replace("paper afternoon", ""))
 
+    def test_backstop_turns_the_kill_switch_on_with_the_locked_task_even_if_the_plan_never_ran(self):
+        backstop = self.resources["KillSwitchBackstopSchedule"]
+        self.assertEqual("HasPlan", backstop["Condition"])
+        target = backstop["Properties"]["Target"]
+        self.assertEqual({"Ref": "LiveTaskDefinitionArn"}, target["EcsParameters"]["TaskDefinitionArn"])
+        command = json.loads(target["Input"]["Fn::Sub"])["containerOverrides"][0]["command"]
+        self.assertEqual(["live-kill-switch", "--state", "ON", "--account-alias", "${ApprovedAccountAlias}"], command)
+        self.assertGreater(target["RetryPolicy"]["MaximumRetryAttempts"], 0)
+        self.assertEqual("DISABLED", target["EcsParameters"]["NetworkConfiguration"]["AwsvpcConfiguration"]["AssignPublicIp"])
+        pattern = re.compile(self.t["Parameters"]["PlanKillSwitchAt"]["AllowedPattern"])
+        self.assertTrue(pattern.fullmatch("2026-11-09T15:10:00"))
+        for value in ("2026-11-09T14:50:00", "2026-11-09T16:30:00"):
+            self.assertIsNone(pattern.fullmatch(value), value)
+        # A plan without its backstop creates neither the order task nor the schedule.
+        self.assertIn({"Fn::Not": [{"Fn::Equals": [{"Ref": "PlanKillSwitchAt"}, ""]}]},
+                      self.t["Conditions"]["HasPlan"]["Fn::And"])
+
+    def test_image_is_pinned_by_digest(self):
+        pattern = re.compile(self.t["Parameters"]["ImageUri"]["AllowedPattern"])
+        registry = "123456789012.dkr.ecr.ap-northeast-2.amazonaws.com/stock-automation"
+        self.assertTrue(pattern.fullmatch(registry + "@sha256:" + "a" * 64))
+        self.assertIsNone(pattern.fullmatch(registry + ":live-20261105"))
+
     def test_container_is_hardened_like_the_locked_task(self):
         self.assertEqual("65534:65534", self.container["User"])
         self.assertTrue(self.container["ReadonlyRootFilesystem"])
         self.assertEqual(["ALL"], self.container["LinuxParameters"]["Capabilities"]["Drop"])
+        self.assertEqual(120, self.container["StopTimeout"])
 
 
 if __name__ == "__main__":

@@ -79,6 +79,8 @@ class ClosingBetEngine:
             support_price=selected.quote.support_price,
             max_allocation_pct=self.config.max_allocation_pct,
             max_loss=self.config.max_daily_loss,
+            buy_cost_bps=self.config.buy_fee_bps,
+            sell_cost_bps=self.config.sell_cost_bps,
         )
         if plan is None:
             return Decision(
@@ -116,6 +118,8 @@ class ClosingBetEngine:
             emergency_stop=plan.emergency_stop,
             target1=plan.target1,
             target2=plan.target2,
+            gap_loss_5pct=plan.gap_loss_5pct,
+            gap_loss_10pct=plan.gap_loss_10pct,
         )
         return Decision(
             event_id=event_id,
@@ -129,7 +133,13 @@ class ClosingBetEngine:
             position=position,
             candidates=tuple(final),
             reason_codes=("TOP_SCORE_SELECTED", "PAPER_EXECUTION_ONLY"),
-            notes=f"Planned risk {plan.risk_amount:,} KRW; no live order was submitted.",
+            notes=(
+                f"Planned risk {plan.risk_amount:,} KRW "
+                f"(gap -5% {plan.gap_loss_5pct:,} KRW, -10% {plan.gap_loss_10pct:,} KRW); "
+                "no live order was submitted."
+            ),
+            gap_loss_5pct=plan.gap_loss_5pct,
+            gap_loss_10pct=plan.gap_loss_10pct,
         )
 
     def _validate_snapshot(self, snapshot: MarketSnapshot) -> None:

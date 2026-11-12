@@ -4,6 +4,9 @@ Read-only and offline: it loads snapshot JSON files that were already downloaded
 (for example runs/<date>/KRX_1520/scan_1450-snapshot.json) and runs the engine's
 hard filters on them. No AWS clients, credentials, orders, or file writes.
 Only the first failed filter per stock is counted, using the base StrategyConfig.
+Since closing-v0.3.1 the base config evaluates NXT-eligible stocks in the KRX
+strategy, so NXT_ELIGIBLE_EXCLUDED appears only when exclude_nxt_eligible_in_krx
+is turned on.
 """
 from __future__ import annotations
 

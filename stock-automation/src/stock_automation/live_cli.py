@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import time
 from dataclasses import replace
 from hashlib import sha256
 from datetime import datetime, timedelta, timezone
@@ -10,11 +12,14 @@ from typing import Any
 
 from .live_broker import KiwoomLiveBroker
 from .live_plan import (
+    KILL_SWITCH_BACKSTOP_MINUTES,
     PLAN_STRATEGY,
     BrokerTestPlan,
     LivePlanStore,
+    PlanAlreadyClaimed,
     PlanError,
     PlanRuntime,
+    ensure_kill_switch_on,
     run_plan,
     validate_plan,
 )
@@ -296,12 +301,12 @@ def supervise(args) -> int:
     account_alias = _approved_account_alias(args.account_alias)
     store = _store(args.table)
     raw, read = _real_clients()
-    # One raw client is intentional: a cancellation is a state-changing request
-    # and must never inherit automatic retry behavior from the read client.
-    broker = KiwoomLiveBroker(raw, account_alias=account_alias)
+    # The raw client is for the cancellation only: a state-changing request must
+    # never inherit automatic retry behavior from the read client.
+    broker = KiwoomLiveBroker(raw, account_alias=account_alias, read_client=read)
     try:
         observed_fingerprint = _verified_account_fingerprint(read, account_alias)
-    except RuntimeError:
+    except Exception:
         # The supervisor turns the kill switch ON for an unverifiable account.
         observed_fingerprint = ""
     result = LiveOrderSupervisor(
@@ -340,6 +345,8 @@ def plan_build(args) -> int:
     validate_plan(plan)
     start, end = plan.window()
     print(json.dumps({
+        "plan_run_at": start.strftime("%Y-%m-%dT%H:%M:00"),
+        "plan_kill_switch_at": (end + timedelta(minutes=KILL_SWITCH_BACKSTOP_MINUTES)).strftime("%Y-%m-%dT%H:%M:00"),
         "plan_json": plan.canonical(),
         "plan_id": plan.plan_id,
         "plan_sha256": plan.sha256,
@@ -368,15 +375,49 @@ def plan_approve(args) -> int:
     return 0
 
 
-def plan_run(args) -> int:
-    """Run one approved plan once inside its window (scheduled AWS task)."""
-    import time as time_module
+def _ignore_sigterm() -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
+
+def _exit_on_sigterm(_signum, _frame) -> None:
+    # Stopping the task must still run the cleanup, once.
+    _ignore_sigterm()
+    raise SystemExit(143)
+
+
+def plan_run(args) -> int:
+    """Run one approved plan once inside its window (scheduled AWS task).
+
+    The kill switch was turned OFF for this run alone, so every exit turns it ON,
+    including a refusal before the plan starts and a stopped task.
+    """
     if args.confirm != "RUN_APPROVED_BROKER_TEST_PLAN":
         raise RuntimeError("use --confirm RUN_APPROVED_BROKER_TEST_PLAN")
+    store = _store(args.table)
+    signal.signal(signal.SIGTERM, _exit_on_sigterm)
+    account_alias = os.getenv("LIVE_APPROVED_ACCOUNT_ALIAS", "").strip()
+    owner_is_elsewhere = False
+    try:
+        code = _plan_run(args, store)
+    except PlanAlreadyClaimed:
+        # A refused duplicate must not stop the run that owns the plan.
+        owner_is_elsewhere = True
+        raise
+    finally:
+        _ignore_sigterm()
+        turned_on = owner_is_elsewhere or ensure_kill_switch_on(
+            lambda: store.set_kill_switch(
+                account_alias=account_alias, active=True, updated_at=datetime.now(KST)),
+            time.sleep,
+        )
+        if not turned_on:
+            print(json.dumps({"status": "KILL_SWITCH_NOT_CONFIRMED_ON"}))
+    return code if turned_on else 6
+
+
+def _plan_run(args, store: DynamoLiveOrderStore) -> int:
     if os.getenv("LIVE_ORDER_ENABLED", "") != "1":
         raise RuntimeError("LIVE_ORDER_ENABLED must be exactly 1")
-    store = _store(args.table)
     plans = LivePlanStore(store.ddb, store.table_name)
     loaded = plans.load(args.plan_id)
     if loaded is None:
@@ -419,17 +460,17 @@ def plan_run(args) -> int:
         now = datetime.now(KST)
         try:
             fingerprint = _verified_account_fingerprint(read, account_alias)
-        except RuntimeError:
+        except Exception:
             fingerprint = ""
         result = LiveOrderSupervisor(
-            KiwoomLiveBroker(raw, account_alias=account_alias), store,
+            KiwoomLiveBroker(raw, account_alias=account_alias, read_client=read), store,
             account_alias=account_alias, max_unfilled_seconds=max_unfilled_seconds, exchange="KRX",
         ).run_once(checked_at=now, observed_account_fingerprint=fingerprint)
         return result.kill_switch_activated, result.actions
 
     runtime = PlanRuntime(
         clock=lambda: datetime.now(KST),
-        sleep=time_module.sleep,
+        sleep=time.sleep,
         quote=lambda code: _current_quote(read, code),
         submit=submit,
         supervise=supervise,
@@ -438,10 +479,17 @@ def plan_run(args) -> int:
         kill_switch_active=lambda: store.kill_switch_active(account_alias=account_alias),
         set_kill_switch_on=lambda: store.set_kill_switch(
             account_alias=account_alias, active=True, updated_at=datetime.now(KST)),
+        open_orders=lambda: [{
+            "intent_id": item.intent.intent_id, "code": item.intent.code, "state": item.state.value,
+            "broker_order_no": item.broker_order.broker_order_no if item.broker_order else "",
+            "uncertainty_reason": item.uncertainty_reason or "",
+        } for item in store.active_orders()],
+        enter_cleanup=_ignore_sigterm,
+        report=lambda evidence: print(json.dumps(evidence, ensure_ascii=False)),
     )
     evidence = run_plan(plan, stored, plans, runtime)
-    print(json.dumps(evidence, ensure_ascii=False))
-    return 0 if evidence["status"] == "COMPLETED" else 6
+    clean = evidence["status"] == "COMPLETED" and evidence["kill_switch_on"]
+    return 0 if clean and "finish_failed" not in evidence else 6
 
 
 def _store(table_name: str | None) -> DynamoLiveOrderStore:
@@ -511,9 +559,36 @@ def _verified_account_fingerprint(client: Any, account_alias: str) -> str:
     configured = "".join(c for c in os.getenv("KIWOOM_ACCOUNT_NUMBER", "") if c.isdigit())
     numbers = KiwoomLiveBroker(client, account_alias=account_alias).account_numbers()
     # More than one account makes the order destination ambiguous.
-    if not configured or numbers != (configured,):
-        raise RuntimeError("broker account does not match the approved account")
+    if not configured or len(numbers) != 1 or not _same_account(configured, numbers[0]):
+        raise RuntimeError(
+            "broker account does not match the approved account "
+            + _account_mismatch_shape(configured, numbers)
+        )
     return _account_fingerprint()
+
+
+def _same_account(configured: str, broker: str) -> bool:
+    """Kiwoom ka00001 returns the 8-digit account plus 2 internal classification digits."""
+    if broker == configured:
+        return True
+    return len(configured) == 8 and len(broker) == 10 and broker[:8] == configured
+
+
+def _account_mismatch_shape(configured: str, numbers: tuple[str, ...]) -> str:
+    """Describe the mismatch by counts and lengths only; never any digit."""
+    if configured in numbers:
+        relation = "CONFIGURED_IN_LIST"
+    elif any(n.startswith(configured) or n.endswith(configured) for n in numbers if configured):
+        relation = "CONFIGURED_INSIDE_BROKER"
+    elif any(configured.startswith(n) or configured.endswith(n) for n in numbers if n):
+        relation = "BROKER_INSIDE_CONFIGURED"
+    else:
+        relation = "DIFFERENT"
+    lengths = ",".join(str(len(n)) for n in numbers)
+    return (
+        f"(broker_accounts={len(numbers)} broker_digits=[{lengths}] "
+        f"configured_digits={len(configured)} relation={relation})"
+    )
 
 
 def _current_quote(client: Any, code: str) -> tuple[datetime, int]:

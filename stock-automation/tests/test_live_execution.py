@@ -1,5 +1,6 @@
 import unittest
 from datetime import datetime, timedelta, timezone
+from unittest import mock
 
 from stock_automation.live_broker import BrokerCancellation, BrokerOrder, BrokerOrderStatus
 from stock_automation.live_execution import (
@@ -472,6 +473,69 @@ class LiveExecutionTests(unittest.TestCase):
         self.assertEqual([4], broker.cancel_quantities)
         self.assertEqual(1, len(store.cancellations))
         self.assertFalse(result.kill_switch_activated)
+
+    def supervised_buy(self):
+        order_intent = intent()
+        order = BrokerOrder(
+            order_intent.intent_id, "777", OrderSide.BUY, "123456", 10, 10_000, "KRX", NOW,
+        )
+        guard = AccountGuard("main", "fp", {}, NOW)
+        return order, StoredLiveOrder(order_intent, LiveOrderState.ACKNOWLEDGED, broker_order=order), guard
+
+    def test_fill_landing_between_the_reads_is_rechecked_before_any_kill(self):
+        order, stored, guard = self.supervised_buy()
+
+        class RacingStore(SupervisorStore):
+            def reconcile_fill(self, order, status):
+                # The second read of the order is the one that sees the fill.
+                self.reconciled = getattr(self, "reconciled", 0) + 1
+                if self.reconciled == 2:
+                    self.positions = {"123456": 10}
+                return super().reconcile_fill(order, status)
+
+        store = RacingStore([stored], guard=guard, positions={})
+        broker = SupervisorBroker(order, holdings={"123456": 10})
+        result = LiveOrderSupervisor(broker, store, account_alias="main").run_once(
+            checked_at=NOW + timedelta(seconds=5), observed_account_fingerprint="fp")
+        self.assertFalse(result.kill_switch_activated)
+        self.assertIn("HOLDINGS_RECHECKED", result.actions)
+        self.assertEqual({}, result.holding_mismatches)
+
+    def test_mismatch_that_survives_the_recheck_or_has_no_open_order_turns_on_the_kill_switch(self):
+        order, stored, guard = self.supervised_buy()
+        for active, holdings in (([stored], {"123456": 10}), ([], {"123456": 10}),
+                                 ([stored], {"123456": 10, "999999": 1})):
+            with self.subTest(active=len(active), holdings=holdings):
+                store = SupervisorStore(active, guard=guard, positions={})
+                broker = SupervisorBroker(order, holdings=holdings)
+                result = LiveOrderSupervisor(broker, store, account_alias="main").run_once(
+                    checked_at=NOW + timedelta(seconds=5), observed_account_fingerprint="fp")
+                self.assertTrue(result.kill_switch_activated)
+                self.assertIn("HOLDINGS_MISMATCH", result.actions)
+
+    def test_failed_acknowledgement_keeps_the_broker_order_number(self):
+        order_intent = intent()
+        store = mock.Mock()
+        store.claim.return_value = True
+        store.acknowledge.side_effect = ConnectionError()
+        result = LiveOrderExecutor(FakeBroker(), store).execute(
+            order_intent, authorization(order_intent), submitted_at=NOW, exchange="KRX")
+        self.assertEqual(LiveOrderState.UNCERTAIN, result.state)
+        self.assertEqual("777", result.broker_order_no)
+        self.assertIn("777", store.mark_uncertain.call_args.kwargs["reason"])
+
+    def test_order_number_survives_when_both_ledger_writes_fail(self):
+        order_intent = intent()
+        store = mock.Mock()
+        store.claim.return_value = True
+        store.acknowledge.side_effect = ConnectionError()
+        store.mark_uncertain.side_effect = ConnectionError()
+        with mock.patch("builtins.print") as printed:
+            result = LiveOrderExecutor(FakeBroker(), store).execute(
+                order_intent, authorization(order_intent), submitted_at=NOW, exchange="KRX")
+        self.assertEqual("777", result.broker_order_no)
+        self.assertIn("777", printed.call_args.args[0])
+        self.assertIn("ledger not updated", result.detail)
 
     def test_supervisor_cancel_uncertainty_and_restart_ambiguity_turn_on_kill_switch(self):
         order_intent = intent()
