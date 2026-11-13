@@ -287,6 +287,36 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-13 14:36 KST — PC-C → PC-C / PC-D
+
+- 작업 PC alias: `PC-C`
+- 작업 경로: `C:\Test`
+- 요청 목표: `closing-v0.3.1` 5회 모의 batch 중간 상태(`11/11`~`11/13` 오전) 점검 및 거래대금 상위(`ka10032`) 조회 단계에서 5만 원 이하·ETF 제외 사전 가격 필터링 구현
+- 완료한 작업:
+  - **1. AWS `closing-v0.3.1` 5회 모의 batch 상태 및 `11/11`·`11/12` 스냅샷 분석**:
+    - `paper_operations.py status --batch-plan runtime/paper-batch-plan-20261110-v031.json` 조회 결과: 1회차(`11/11`→`11/12`) `REPORTED`(`NO_TRADE`), 2회차(`11/12`→`11/13`) `EXIT_0910: COMPLETED`·`REPORT_AM: REPORTED`(`NO_TRADE`), 3회차(`11/13`) `GATE: READY`, `HALT/STOP` 없음, 지갑 `#200K-20261103` 가용 현금 `200,000원`.
+    - `11/11`·`11/12` 스냅샷 분석 결과: `ka10032` 상위 40개 슬롯 중 32개(80%)가 5만 원 초과 대형주여서 실제 1,000~50,000원 심사 대상이 하루 5~8종목에 불과했음을 확인(`11/12` `SHORTLIST_1510`에서는 8종목 중 `267850 아시아나IDT` 1종목이 하드 필터를 통과했으나 `15:20`에 최근 15분 `-7.40%` 급락으로 정상 보류됨).
+  - **2. 거래대금 상위(`ka10032`) 가격 범위 사전 필터링 구현**:
+    - `KiwoomSnapshotBuilder.build`(`kiwoom.py`)에 선택 인자 `min_price: int | None = None`, `max_price: int | None = None`을 추가하여 `candidate_codes is None`인 전체 스캔(`SCAN_1450`, `SHORTLIST_1510`) 시 `ka10032` 응답의 `cur_prc`가 `min_price ~ max_price`(`1,000 ~ 50,000원`) 안인 종목만 먼저 추린 뒤 `ranked[:candidate_limit]`(40개)를 자르도록 개선.
+    - `aws_runtime.py`에서 `candidate_codes is None`일 때 `StrategyConfig`의 `min_price(1,000)`·`max_price(50,000)`를 전달하도록 연결(`ENTRY_1520`의 `shortlist.json` 재검증 시에는 `None`을 유지해 가격 변동 사유가 누락되지 않도록 보존).
+    - 사용자 결정: 현재 진행 중인 `v0.3.1` 5회 모의 batch는 `11/18(수)` 오전까지 완주하고, 그 전까지 로컬에서 계산식·로직을 최대한 보완한 뒤 수요일(`11/18`)부터 새 이미지를 적용하기로 확정.
+- 변경 파일:
+  - `stock-automation/src/stock_automation/providers/kiwoom.py`
+  - `stock-automation/src/stock_automation/aws_runtime.py`
+  - `stock-automation/tests/test_kiwoom_provider.py`
+  - `Codex_세션간_공동_인수인계.md`
+  - `docs/운영 검증/공동_인수인계_세션기록_보관.md`
+- 추가·변경 테스트:
+  - `tests/test_kiwoom_provider.py`: `test_price_range_pre_filter_skips_out_of_range_rows_before_candidate_limit` 추가
+- 전체 테스트 결과: `python -m unittest discover -s stock-automation/tests -v` → **582개 실행, 582개 통과 (`OK, skipped=2`)**, `compileall` 및 `git diff --check` 통과
+- 수동 검증 결과: AWS `stock-paper-operator` 읽기 조회 및 `rejection_report.py` 스냅샷 분석 완료
+- 실패·미확인 사항: 없음 (오늘 `11/13` 오후 `14:50~15:20` 3회차 실행 결과는 장 마감 후 확인 가능)
+- 남은 위험: `11/18(수)` 새 batch 적용 전까지 AWS는 기존 `closing-v0.3.1` 이미지로 동작함(의도된 동작).
+- 실거래 상태: `비활성화 / 비상정지 ON / 실제 주문 없음`
+- 다음 Codex의 첫 작업: `11/13` 장 마감(`16:10` KST) 이후 3회차 스냅샷 결과 확인 및 `intraday_volume_profile.py` 실측 실행 등 `11/18(수)` 배포 전 계산식 보완 작업을 이어간다.
+- 사용자에게 확인받을 사항: `origin/main` 푸시 시점 및 추가 계산식 보완 우선순위
+- 전달 파일 버전 또는 복사시각: `2026-11-13 14:36 KST`
+
 ### 2026-11-12 21:00 KST — PC-C → PC-C / PC-D
 
 - 작업 PC alias: `PC-C`
@@ -373,15 +403,6 @@ python -m compileall -q src tests
 - 배포 전 미결(사용자 결정 필요): ① S3 `config/rules/KRX_1520.json` 챔피언이 있으면 `config_from_champion`이 규칙 버전을 챔피언 값으로 덮고(`closing-v0.3.1` 표시 안 됨), 옛 계산으로 학습한 `minimum_volume_ratio`가 새 계산에 적용됨. 존재 여부 미조회. ② `origin/feature/closing-v0.4`(ATR 손절)와 `config.py` 겹침, 병합 순서 미정. ③ 거래량 효과는 옛 스냅샷으로 측정 불가. 종가 강도 0.62→0.55는 보류(지시서대로).
 - 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음, 실주문 없음. AWS 변경·배포 없음. 커밋 없음.
 - 다음: 사용자에게 ①②를 확인한 뒤 이미지 빌드·모의 스택 배포 승인 여부를 받는다.
-
-### 2026-11-09 21:10 KST PC-C / Claude → PC-C / 증권사 검증 스택 삭제 완료
-
-- 사용자 승인 후 관리자 스크립트 `runtime/live_broker_test_stack_delete_admin.py`(신규, Git 제외) 작성. 비상정지 ON·계획 COMPLETED/FAILED·실행 중 작업 0 확인 → `DELETE_BROKER_TEST_STACK` 입력 시에만 스택 삭제 → 테스트 계열 작업 정의 활성 개정 0·1회 예약 3개 없음·비상정지 ON·잠긴 스택 상태 불변을 재확인. 가짜 클라이언트 6가지 경우(정상, 비상정지 OFF, 작업 실행 중, 계획 미완료, 확인 거부, 남은 개정) 통과.
-- 사용자 관리자 실행 결과: `DELETE_COMPLETE` → `BROKER_TEST_STACK_DELETED; order-enabled task definition inactive; one-time schedules gone; kill switch ON; locked stack unchanged (UPDATE_COMPLETE)`.
-- 변경 파일: `docs/운영 검증/2026-11-09_실거래_증권사검증결과.md`(4·5절 갱신), 이 기록. 코드 변경 없음, 전체 테스트 미실행(문서·Git 제외 스크립트만).
-- 미확인: 키움 주문내역 대조(실제 체결가·수수료·세금, 047040 두 주문번호의 매수/매도 구분, 기존 보유종목 무변동).
-- 다음: 사용자 키움 내역을 받아 결과 문서 보완. 이후 실거래 다음 단계는 새 계획과 별도 승인 대상.
-- 실거래 상태: 비상정지 **ON**, `LIVE_ORDER_ENABLED=1` 작업 정의 없음(잠긴 스택만 `0`), 실행 계획·예약 없음, 오늘 계획 주문 3건 외 추가 주문 없음.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 

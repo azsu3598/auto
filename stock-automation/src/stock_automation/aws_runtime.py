@@ -1944,6 +1944,7 @@ def _run_worker() -> int:
         dart_client, corporation_codes = None, {}
     else:
         dart_client, corporation_codes = _closing_bet_dart(s3, bucket, now)
+    strategy_defaults = StrategyConfig(session=session)
     snapshot = builder.build(
         captured_at=now,
         session=session,
@@ -1952,9 +1953,11 @@ def _run_worker() -> int:
         kosdaq_change_pct=_market_change(client, "1", "101"),
         candidate_limit=effective_candidate_limit,
         candidate_codes=candidate_codes,
-        # Shortlisted codes were already screened for ETFs at 15:10.
+        # Shortlisted codes were already screened for ETFs and price range at 15:10.
         exclude_funds=candidate_codes is None,
         listed_codes=frozenset(corporation_codes) if corporation_codes else None,
+        min_price=strategy_defaults.min_price if candidate_codes is None else None,
+        max_price=strategy_defaults.max_price if candidate_codes is None else None,
     )
     dart_checks: dict[str, dict[str, Any]] = {}
     if phase == "ENTRY_1520":

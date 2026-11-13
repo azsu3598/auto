@@ -173,6 +173,40 @@ class RankedFundClient(FakeClient):
         return response
 
 
+class RankedPriceFilterClient(FakeClient):
+    """Ranks a >50k mega-cap and <1k penny stock above the eligible 20k stock."""
+
+    def __init__(self):
+        self.quoted_codes = []
+
+    def fetch_page(self, *, api_id, path, body, cont_yn=None, next_key=None):
+        response = super().fetch_page(
+            api_id=api_id, path=path, body=body, cont_yn=cont_yn, next_key=next_key
+        )
+        if api_id == "ka10099" and body["mrkt_tp"] == "0":
+            response.body["list"].extend([
+                {"code": "000660", "name": "대형고가주", "nxtEnable": "N"},
+                {"code": "000111", "name": "동전주", "nxtEnable": "N"},
+            ])
+        if api_id == "ka10032":
+            response.body["trde_prica_upper"] = [
+                {
+                    "stk_cd": "000660", "stk_nm": "대형고가주", "cur_prc": "+208500",
+                    "flu_rt": "+2.00", "now_trde_qty": "9000000",
+                    "pred_trde_qty": "8000000", "trde_prica": "900000",
+                },
+                {
+                    "stk_cd": "000111", "stk_nm": "동전주", "cur_prc": "+850",
+                    "flu_rt": "+3.00", "now_trde_qty": "5000000",
+                    "pred_trde_qty": "4000000", "trde_prica": "50000",
+                },
+                *response.body["trde_prica_upper"],
+            ]
+        if api_id == "ka10007":
+            self.quoted_codes.append(body["stk_cd"])
+        return response
+
+
 class KiwoomProviderTests(unittest.TestCase):
     def test_day_trade_candidates_come_from_ranking_without_catalyst_file(self):
         client = RankedFundClient()
@@ -281,6 +315,21 @@ class KiwoomProviderTests(unittest.TestCase):
         )
         self.assertEqual(["123456"], [q.code for q in kept.quotes])
         self.assertEqual((), dropped.quotes)
+
+    def test_price_range_pre_filter_skips_out_of_range_rows_before_candidate_limit(self):
+        client = RankedPriceFilterClient()
+        snapshot = KiwoomSnapshotBuilder(client).build(
+            captured_at=datetime(2026, 10, 6, 15, 10, 30, tzinfo=KST),
+            session=Session.KRX_1520,
+            catalysts={},
+            kospi_change_pct=0.2,
+            kosdaq_change_pct=0.5,
+            candidate_limit=1,
+            min_price=1_000,
+            max_price=50_000,
+        )
+        self.assertEqual(["123456"], [q.code for q in snapshot.quotes])
+        self.assertEqual(["123456"], client.quoted_codes)
 
     def test_medium_term_candidate_codes_are_pre_filtered_for_nxt(self):
         codes = KiwoomSnapshotBuilder(FakeClient()).medium_term_candidate_codes(40)

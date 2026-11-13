@@ -119,6 +119,8 @@ class KiwoomSnapshotBuilder:
         candidate_codes: tuple[str, ...] | None = None,
         exclude_funds: bool = False,
         listed_codes: frozenset[str] | None = None,
+        min_price: int | None = None,
+        max_price: int | None = None,
     ) -> MarketSnapshot:
         if captured_at.tzinfo is None:
             raise ValueError("captured_at must be timezone-aware")
@@ -140,6 +142,19 @@ class KiwoomSnapshotBuilder:
                     listed_codes,
                 )
             ]
+        if candidate_codes is None and (min_price is not None or max_price is not None):
+            price_filtered = []
+            for row in ranked:
+                try:
+                    row_price = int(_number(row.get("cur_prc")))
+                except ValueError:
+                    continue
+                if min_price is not None and row_price < min_price:
+                    continue
+                if max_price is not None and row_price > max_price:
+                    continue
+                price_filtered.append(row)
+            ranked = price_filtered
         ranked = ranked[:candidate_limit]
         institution_flow: dict[str, int] = {}
         program_flow: dict[str, int] = {}
