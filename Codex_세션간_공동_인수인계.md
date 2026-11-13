@@ -287,6 +287,40 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-13 16:10 KST — PC-C → PC-C / PC-D
+
+- 작업 PC alias: `PC-C`
+- 작업 경로: `C:\Test`
+- 요청 목표: `11/13` 오후 텔레그램 실패 알림 원인 규명, 키움 모의투자 시크릿 갱신 도구(`--update-kiwoom-demo`) 추가, 과거 24개 스냅샷 기반 계산식 전수 진단
+- 완료한 작업:
+  - **1. `11/13` 14:50 `SCAN_1450` 실패(`HALT`) 원인 규명**:
+    - CloudWatch 로그(`/stock-automation/paper`) 및 DynamoDB `CONTROL#RUN#SCAN_1450` 확인 결과, `14:50:04.64` 시작 후 `0.66초` 만에 첫 키움 OAuth 토큰 요청에서 `InvalidCredentialsError` 발생 → 안전장치에 의해 `HALT: NEW_ENTRIES_HALTED` 기록 및 `15:10`·`15:20`·`15:50` 자동 차단(보유 포지션 0, 현금 `200,000원` 유지).
+    - Secrets Manager 메타데이터(`DescribeSecret`, 비밀값 미조회) 확인 결과 `stock-automation-paper/kiwoom-demo-ow4CYm` 최초 등록일이 정확히 1개월 전인 `2026-10-13 22:47 KST`여서 만 30일(`11/12`) 경과 후 모의투자/앱키 만료로 인한 인증 거부임을 확인.
+  - **2. 키움 모의 시크릿 단독 갱신 옵션(`--update-kiwoom-demo`) 추가**:
+    - `stock-automation/tools/upload_paper_secrets.py`에 `--update-kiwoom-demo` 플래그 및 `update_kiwoom_demo()` 추가 (기존 ARN을 유지한 채 `stock-automation-paper/kiwoom-demo`에 새 `app_key_mock`/`app_secret_mock`만 `put_secret_value`로 숨김 입력 갱신).
+    - `StrategyConfig`(`config.py`)에 `min_price: int = 1_000`을 명시하고 `aws_runtime.py`의 사전 가격 필터 상한을 `strategy_defaults.preferred_max_price`(`50,000`)로 연결.
+  - **3. 전체 스냅샷(24개, 시세 914건) 기반 계산식 전수 진단 완료 (내일 구현 예정)**:
+    - 하드 필터: `minimum_close_strength = 0.62`는 적정(`0.55`로 낮춰도 추가 통과 일반주 0건), `maximum_ma5_distance_pct = 8.0%`는 정배열 돌파주(`11/11 030530 원익홀딩스 +7.75%`)를 탈락시키므로 `11.0%` 수준 완화 필요.
+    - 점수 계산식 왜곡 3건 확인: ① `five_min_volume_ratio`가 미완성 마지막 5분봉을 포함해 직전 50분 돌파 구간과 비교하여 오후 돌파 후 눌림 종목(`11/12 267850 아시아나IDT 59.16점`)에 `0점` 부여, ② `last_hour_return_pct`가 `+4.0%` 초과 시 즉시 `0점`으로 떨어지는 절벽 구조, ③ `breakout_holds`가 직전 100분 최고가를 요구해 전체 914건 중 `4.7%`만 `True`.
+    - `origin/feature/closing-v0.4`의 `STOP_TOO_WIDE` ATR 하드 필터는 5만 원 이하 종목 235건 중 `58.3%`(137건)를 탈락시키므로 도입 제외, `v0.5`의 `FULL`/`CONDITIONAL` 등급 분리는 선별 검토.
+- 변경 파일:
+  - `stock-automation/src/stock_automation/config.py`
+  - `stock-automation/src/stock_automation/aws_runtime.py`
+  - `stock-automation/tools/upload_paper_secrets.py`
+  - `stock-automation/tests/test_paper_secret_upload.py`
+  - `Codex_세션간_공동_인수인계.md`
+  - `docs/운영 검증/공동_인수인계_세션기록_보관.md`
+- 추가·변경 테스트:
+  - `tests/test_paper_secret_upload.py`: `test_update_kiwoom_demo_puts_secret_value_without_touching_other_secrets` 등 추가 (10개 통과)
+- 전체 테스트 결과: `python -m unittest discover -s stock-automation/tests -v` → **583개 실행, 583개 통과 (`OK, skipped=2`)**, `compileall` 및 `git diff --check` 통과
+- 수동 검증 결과: AWS CloudWatch/DynamoDB/SecretsManager 메타데이터 읽기 조사 완료
+- 실패·미확인 사항: 사용자 키움 모의투자 재신청 및 `--update-kiwoom-demo` 실행 대기
+- 남은 위험: 키움 모의투자 재신청 및 새 모의 App Key/Secret 갱신 전까지는 키움 모의 API 호출이 실패하므로, 시크릿 갱신 및 계산식 보완 후 새 batch를 무장해야 함.
+- 실거래 상태: `비활성화 / 비상정지 ON / 실제 주문 없음`
+- 다음 Codex의 첫 작업: 내일 세션에서 위 계산식 4가지 보완(`maximum_ma5_distance_pct`, `five_min_volume_ratio`, `last_hour_return_pct`, `breakout_holds`)을 구현·검증하고, 사용자 키움 모의키 갱신 확인 후 새 모의 이미지 및 batch를 준비한다.
+- 사용자에게 확인받을 사항: 키움 모의투자 재신청 및 `upload_paper_secrets.py --update-kiwoom-demo` 완료 여부
+- 전달 파일 버전 또는 복사시각: `2026-11-13 16:10 KST`
+
 ### 2026-11-13 14:36 KST — PC-C → PC-C / PC-D
 
 - 작업 PC alias: `PC-C`
@@ -388,21 +422,6 @@ python -m compileall -q src tests
 - 관리자 스크립트 `runtime/paper_batch_v031_admin.py`(생성기 `make_batch_admin_20261110.py` = 11/02 방식 + 앞단 `stop_finished_parent`: 부모 ARMED·HALT 없음·마지막 REPORT_AM REPORTED일 때만 부모 루트 `STOP.json`(if-none-match) 저장). 가짜 S3 5가지 경우 통과. 실제 부모 상태 읽기: ARMED, HALT/STOP 없음, 마지막 REPORTED. **사용자 관리자 CloudShell 실행 대기, 11/11 09:35 전 필수**(넘기면 날짜를 바꾼 계획 재준비).
 - 코드 변경 없음(이번 기록 범위). 전체 테스트는 직전 기록의 572개 OK 이후 코드 변경 없어 재실행 안 함.
 - 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음.
-
-### 2026-11-10 20:50 KST PC-C / Claude → PC-C / 종가배팅 기준 완화 closing-v0.3.1 적용(미배포, 커밋 전)
-
-- 요청: PC-D / Claude 작업지시(2026-11-09, 사용자가 대화에 붙여넣음. 지시서 파일 `2026-11-09_PC-C_작업지시_종가배팅_기준완화.md`는 PC-D에만 있고 이 저장소에 없음). 기준 `b078407` = `origin/main`, pull할 새 커밋 없음.
-- 변경(지시서 diff 그대로 + 보강 1건):
-  - `config.py`: `closing-v0.3.1`, `exclude_nxt_eligible_in_krx=False`, `excludes_nxt`는 KRX_1520이면서 옵션이 켜졌을 때만.
-  - `models.py`: `session_elapsed_fraction`(390분, 0.05~1.0), `Quote.average_volume20`, `volume_ratio` = 당일 ÷ (20일 평균 × 경과 비율), 없으면 전일 대비. **보강**: 시각에 시간대가 있으면 KST로 바꾼 뒤 계산(UTC 시각이 들어와도 경과 비율이 틀리지 않게), 테스트 1개 추가.
-  - `providers/kiwoom.py`: ka10081 일봉에서 당일 봉을 뺀 직전 20개 평균(API 호출 추가 없음). `reporting.py`: 거래량 문구 분기.
-  - 테스트: `test_engine.py`(NXT 기본 평가 BUY, 옵션 켜면 NO_TRADE, 탈락사유 테스트는 옵션 켬, `VolumeRatioV031Tests` 7개), `test_backtest.py`·`test_rejection_report.py` NO_TRADE 픽스처를 거래대금·RSI로 교체, `test_kiwoom_provider.py` 평균 1,000,000 확인.
-  - 문서: `stock-automation/README.md`(구현 범위·규칙 버전 표), `tools/rejection_report.py` 설명.
-- 검증(이번 실행, PC-C `.venv`): 수정 전 전체 **564개 OK(skip 2)** → 수정 후 집중 7개 모듈 85개 OK, 전체 **572개 OK(skip 2)**, `compileall -q src tests tools infra`·`git diff --check` 통과.
-- 영향 범위: `Quote.volume_ratio`는 종가배팅 엔진(필터·점수)만 사용. 단타·중기의 NXT 제외는 각자 코드라 변경 없음.
-- 배포 전 미결(사용자 결정 필요): ① S3 `config/rules/KRX_1520.json` 챔피언이 있으면 `config_from_champion`이 규칙 버전을 챔피언 값으로 덮고(`closing-v0.3.1` 표시 안 됨), 옛 계산으로 학습한 `minimum_volume_ratio`가 새 계산에 적용됨. 존재 여부 미조회. ② `origin/feature/closing-v0.4`(ATR 손절)와 `config.py` 겹침, 병합 순서 미정. ③ 거래량 효과는 옛 스냅샷으로 측정 불가. 종가 강도 0.62→0.55는 보류(지시서대로).
-- 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음, 실주문 없음. AWS 변경·배포 없음. 커밋 없음.
-- 다음: 사용자에게 ①②를 확인한 뒤 이미지 빌드·모의 스택 배포 승인 여부를 받는다.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 

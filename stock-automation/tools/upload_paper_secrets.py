@@ -45,10 +45,16 @@ def preflight(sts, secrets) -> None:
             raise UploadError("같은 이름의 Secret이 이미 있습니다. 덮어쓰지 않고 중단합니다.")
 
 
-def build_payloads(app_key: str, app_secret: str, dart_key: str, telegram_raw: str):
-    app_key, app_secret, dart_key = app_key.strip(), app_secret.strip(), dart_key.strip()
+def build_kiwoom_demo_payload(app_key: str, app_secret: str) -> dict[str, str]:
+    app_key, app_secret = app_key.strip(), app_secret.strip()
     if any(not value or any(char.isspace() for char in value) for value in (app_key, app_secret)):
         raise UploadError("모의투자 App Key 또는 Secret 입력 형식을 확인하세요.")
+    return {"app_key_mock": app_key, "app_secret_mock": app_secret}
+
+
+def build_payloads(app_key: str, app_secret: str, dart_key: str, telegram_raw: str):
+    kiwoom_payload = build_kiwoom_demo_payload(app_key, app_secret)
+    dart_key = dart_key.strip()
     if not re.fullmatch(r"[A-Za-z0-9]{40}", dart_key):
         raise UploadError("OpenDART 인증키는 40자리 키만 입력하세요.")
     try:
@@ -61,10 +67,35 @@ def build_payloads(app_key: str, app_secret: str, dart_key: str, telegram_raw: s
     except Exception:
         raise UploadError("로컬 텔레그램 등록을 확인할 수 없습니다. 등록 도구를 다시 실행하세요.") from None
     return (
-        {"app_key_mock": app_key, "app_secret_mock": app_secret},
+        kiwoom_payload,
         {"dart_api_key": dart_key},
         {"bot_token": token, "chat_id": chat_id},
     )
+
+
+def update_kiwoom_demo(sts, secrets, app_key: str, app_secret: str, *, progress=print) -> None:
+    identity = sts.get_caller_identity()
+    if not str(identity.get("Arn", "")).endswith(":user/stock-paper-operator"):
+        raise UploadError("지정한 IAM 사용자가 아닙니다. 저장을 중단합니다.")
+    name = NAMES[0]
+    try:
+        meta = secrets.describe_secret(SecretId=name)
+    except Exception as exc:
+        if is_not_found(exc):
+            raise UploadError("기존 키움 모의 Secret을 찾을 수 없습니다.") from None
+        raise UploadError("AWS 권한 또는 연결 확인에 실패했습니다. 아무 키도 변경하지 않았습니다.") from None
+    if isinstance(meta, dict) and meta.get("DeletedDate") is not None:
+        raise UploadError("기존 키움 모의 Secret이 삭제 대기 상태입니다. 변경을 중단합니다.")
+    payload = build_kiwoom_demo_payload(app_key, app_secret)
+    try:
+        secrets.put_secret_value(
+            SecretId=name,
+            ClientRequestToken=str(uuid.uuid4()),
+            SecretString=json.dumps(payload, ensure_ascii=False),
+        )
+    except Exception:
+        raise UploadError("AWS 키움 모의 Secret 갱신이 실패했습니다. 오류 문구만 알려주세요.") from None
+    progress("갱신 완료: kiwoom-demo")
 
 
 def create_all(secrets, payloads, *, progress=print) -> None:
@@ -86,9 +117,13 @@ def create_all(secrets, payloads, *, progress=print) -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="서울 리전에 모의용 키 3개를 안전하게 저장합니다.")
     parser.add_argument("--create", action="store_true", help="비용 안내 승인 후 실제 Secret 3개 생성")
+    parser.add_argument("--update-kiwoom-demo", action="store_true", help="만료된 키움 모의투자 App Key/Secret만 교체")
     args = parser.parse_args(argv)
-    if not args.create:
-        print("준비된 작업: 서울 리전 모의용 Secret 3개 생성. 비용 승인 후 --create로 실행하세요.")
+    if args.create and args.update_kiwoom_demo:
+        print("--create와 --update-kiwoom-demo는 동시에 사용할 수 없습니다.")
+        return 1
+    if not args.create and not args.update_kiwoom_demo:
+        print("준비된 작업: 서울 리전 모의용 Secret 생성(--create) 또는 키움 모의키 갱신(--update-kiwoom-demo).")
         return 0
     if sys.platform != "win32" or not sys.stdin.isatty():
         print("본인 Windows PowerShell 또는 CMD 창에서 직접 실행하세요.")
@@ -104,7 +139,15 @@ def main(argv=None) -> int:
             logging.getLogger(name).disabled = True
         session = boto3.Session(profile_name=PROFILE, region_name=REGION)
         secrets = session.client("secretsmanager")
-        preflight(session.client("sts"), secrets)
+        sts = session.client("sts")
+        if args.update_kiwoom_demo:
+            print("새로 발급받은 키움 모의투자 키만 입력하세요. 입력한 값은 표시되지 않습니다.")
+            app_key = getpass.getpass("새 모의투자 App Key: ")
+            app_secret = getpass.getpass("새 모의투자 Secret: ")
+            update_kiwoom_demo(sts, secrets, app_key, app_secret)
+            print("AWS 갱신 완료: stock-automation-paper/kiwoom-demo (ARN 유지).")
+            return 0
+        preflight(sts, secrets)
         telegram_raw = WinVaultKeyring().get_password("stock-automation-setup", "telegram")
         if telegram_raw is None:
             raise UploadError("로컬 텔레그램 등록이 없습니다. 먼저 등록 도구를 실행하세요.")

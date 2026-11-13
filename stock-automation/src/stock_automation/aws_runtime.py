@@ -1957,7 +1957,7 @@ def _run_worker() -> int:
         exclude_funds=candidate_codes is None,
         listed_codes=frozenset(corporation_codes) if corporation_codes else None,
         min_price=strategy_defaults.min_price if candidate_codes is None else None,
-        max_price=strategy_defaults.max_price if candidate_codes is None else None,
+        max_price=strategy_defaults.preferred_max_price if candidate_codes is None else None,
     )
     dart_checks: dict[str, dict[str, Any]] = {}
     if phase == "ENTRY_1520":

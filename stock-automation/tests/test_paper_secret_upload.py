@@ -93,7 +93,24 @@ class PaperSecretUploadTests(unittest.TestCase):
         with patch.object(upload.sys.stdin, 'isatty', return_value=False), \
              patch.object(upload.getpass, 'getpass') as prompt, contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(upload.main(['--create']), 1)
+            self.assertEqual(upload.main(['--update-kiwoom-demo']), 1)
         prompt.assert_not_called()
+
+    def test_update_kiwoom_demo_puts_secret_value_without_touching_other_secrets(self):
+        sts, secrets, progress = Mock(), Mock(), Mock()
+        sts.get_caller_identity.return_value = {"Arn": "arn:aws:iam::000000000000:user/stock-paper-operator"}
+        secrets.describe_secret.return_value = {"Name": upload.NAMES[0]}
+        upload.update_kiwoom_demo(sts, secrets, "new_key", "new_secret", progress=progress)
+        secrets.describe_secret.assert_called_once_with(SecretId="stock-automation-paper/kiwoom-demo")
+        secrets.put_secret_value.assert_called_once()
+        kwargs = secrets.put_secret_value.call_args.kwargs
+        self.assertEqual(kwargs["SecretId"], "stock-automation-paper/kiwoom-demo")
+        self.assertEqual(
+            json.loads(kwargs["SecretString"]),
+            {"app_key_mock": "new_key", "app_secret_mock": "new_secret"},
+        )
+        secrets.create_secret.assert_not_called()
+        self.assertNotIn("new_key", str(progress.call_args_list))
 
 
 if __name__ == '__main__':

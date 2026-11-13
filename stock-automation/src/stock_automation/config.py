@@ -14,6 +14,7 @@ class StrategyConfig:
     minimum_volume_ratio: float = 1.10
     minimum_close_strength: float = 0.62
     minimum_score: float = 60.0
+    min_price: int = 1_000
     preferred_max_price: int = 50_000
     hard_max_price: int = 150_000
     maximum_day_gain_pct: float = 15.0
