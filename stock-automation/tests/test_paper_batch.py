@@ -485,6 +485,26 @@ class StoppedBatchRestartTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'PREDECESSOR_MANUALLY_STOPPED'):
             self.worker.predecessor(0)
 
+    def test_reconciled_halt_after_final_clean_report_is_accepted(self):
+        self.items['validation/batch/prev/HALT.json'] = {
+            'status': 'NEW_ENTRIES_HALTED', 'phase': 'SCAN_1450',
+            'reason': 'PAPER_WORKER_NOT_SUCCESSFUL', 'at': '2026-10-28T05:50:35+00:00',
+        }
+        for day in ('2026-10-28', '2026-10-29', '2026-10-30'):
+            self.items[f'validation/batch/prev/sessions/{day}/ENTRY_1520.json'] = {
+                'status': 'BLOCKED_OR_FAILED', 'reason': 'BATCH_NEW_ENTRIES_HALTED',
+            }
+        self.items['validation/batch/prev/sessions/2026-10-30/REPORT_AM.json'] = {
+            'status': 'REPORTED', 'finished_at': '2026-11-02T00:40:40+00:00',
+            'ledger_digest': 'final-clean-digest',
+            'report': {'decision': 'NO_RECORD', 'open_positions': 0, 'network_stopped_and_idle': True},
+        }
+        self.items['validation/batch/prev/STOP.json'] = {
+            'status': 'STOPPED_BY_OPERATOR', 'reconciled_halt': True, 'at': '2026-11-02T01:00:00+00:00',
+        }
+        self.worker.predecessor(0)
+        self.assertEqual(self.worker._reconciled_final_digest, 'final-clean-digest')
+
 
 class BatchNotificationExplanationTests(unittest.TestCase):
     def test_report_message_keeps_codes_and_adds_korean_meaning(self):

@@ -541,6 +541,39 @@ class CostAwareSizingAndGapLossV032Tests(unittest.TestCase):
         self.assertGreater(len(loaded_snap.quotes), 0)
         self.assertIsNone(loaded_snap.quotes[0].average_volume20)
 
+    def test_ma5_distance_up_to_11pct_and_consolidating_after_breakout_still_qualify(self):
+        engine = ClosingBetEngine()
+        # 10.5% above MA5 is allowed under the 11.0% cap; 11.5% is rejected.
+        allowed = quote(price=22_100, high_price=22_300, low_price=20_500, ma5=20_000.0, support_price=21_600)
+        rejected = quote(price=22_300, high_price=22_500, low_price=20_500, ma5=20_000.0, support_price=21_600)
+        self.assertIsNone(engine.rejection_reason(snapshot(allowed), allowed))
+        self.assertEqual("EXTENDED_FROM_MA5", engine.rejection_reason(snapshot(rejected), rejected))
+
+        # Quiet late-session consolidation (five_min_volume_ratio=0.35) after strong session
+        # volume (volume_ratio >= 2.0) and +6% last-hour return earns partial points instead of 0.
+        consolidating = quote(
+            five_min_volume_ratio=0.35,
+            last_hour_return_pct=6.0,
+            catalyst="",
+            catalyst_score=0.0,
+            catalyst_verified=False,
+        )
+        baseline = quote(
+            volume=1_000_000,
+            previous_volume=900_000,
+            average_volume20=900_000,
+            five_min_volume_ratio=0.35,
+            last_hour_return_pct=9.0,
+            catalyst="",
+            catalyst_score=0.0,
+            catalyst_verified=False,
+        )
+        scored = {c.quote.code: c.score for c in engine.rank_candidates(snapshot(
+            consolidating,
+            replace(baseline, code="654321", name="비교종목", theme="other"),
+        ))}
+        self.assertGreater(scored["123456"], scored["654321"] + 4.0)
+
 
 if __name__ == "__main__":
     unittest.main()

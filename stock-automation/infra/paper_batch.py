@@ -349,11 +349,13 @@ class Batch(p.Pilot):
         # The predecessor's own capital: the first 200,000 KRW session follows a
         # 600,000 KRW run whose original wallet must still be clean.
         rows = self.wallet(plan, allow_uncreated=reports['REPORT_AM'].get('report', {}).get('decision') == 'NO_TRADE')
-        if require_digest and reports['REPORT_AM'].get('ledger_digest') != self.ledger_digest(rows):
+        expected_digest = getattr(self, '_reconciled_final_digest', None) or reports['REPORT_AM'].get('ledger_digest')
+        if require_digest and expected_digest != self.ledger_digest(rows):
             raise ValueError('LEDGER_CHANGED_AFTER_REPORT')
         self.idle()
 
     def parent_fences_clear(self, reference):
+        self._reconciled_final_digest = None
         if any(self.get(key, optional=True) is not None for key in reference['fence_keys']):
             raise ValueError('PREDECESSOR_MANUALLY_STOPPED')
         halt = self.get(reference['halt_key'], optional=True) if reference['halt_key'] else None
@@ -364,6 +366,22 @@ class Batch(p.Pilot):
         stop = self.get(reference['required_stop_key'], optional=True) or {}
         if stop.get('status') != 'STOPPED_BY_OPERATOR' or not stop.get('at'):
             raise ValueError('PREDECESSOR_OPERATOR_STOP_REQUIRED')
+        if stop.get('reconciled_halt') is True and halt is not None and reference['later_prefixes']:
+            if not halt.get('at') or p.stamp(halt['at']) >= p.stamp(stop['at']):
+                raise ValueError('PREDECESSOR_BATCH_HALTED')
+            for prefix in reference['later_prefixes']:
+                entry_marker = self.get(prefix + '/ENTRY_1520.json', optional=True) or {}
+                if entry_marker.get('status') != 'BLOCKED_OR_FAILED' or entry_marker.get('reason') != 'BATCH_NEW_ENTRIES_HALTED':
+                    raise ValueError('PREDECESSOR_LATER_SESSION_STARTED')
+            final_report = self.get(reference['later_prefixes'][-1] + '/REPORT_AM.json', optional=True) or {}
+            final_detail = final_report.get('report', {})
+            if (final_report.get('status') != 'REPORTED' or final_detail.get('open_positions') != 0
+                    or final_detail.get('network_stopped_and_idle') is not True
+                    or not final_report.get('finished_at') or not final_report.get('ledger_digest')
+                    or p.stamp(final_report['finished_at']) >= p.stamp(stop['at'])):
+                raise ValueError('PREDECESSOR_FINAL_REPORT_NOT_CLEAN')
+            self._reconciled_final_digest = final_report['ledger_digest']
+            return
         # A schedule that fired between the STOP marker and its disabling halts
         # with this exact reason; any other HALT is a real failure.
         if halt is not None and (halt.get('reason') != 'BATCH_MANUALLY_STOPPED' or not halt.get('at')

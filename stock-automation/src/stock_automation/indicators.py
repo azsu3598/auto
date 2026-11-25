@@ -101,16 +101,19 @@ def compute_features(daily_bars: Sequence[Bar], five_minute_bars: Sequence[Bar])
 
     recent = intraday[-4:]
     higher_lows = all(left.low <= right.low for left, right in zip(recent[:-1], recent[1:]))
-    breakout_window = intraday[-23:-3]
+    breakout_window = intraday[-25:-6] if len(intraday) >= 25 else intraday[-23:-3]
     breakout_level = max((bar.high for bar in breakout_window), default=None)
     breakout_holds = bool(
         breakout_level
-        and intraday[-1].close >= breakout_level
+        and intraday[-1].close >= breakout_level * 0.998
         and min(bar.low for bar in intraday[-3:]) >= breakout_level * 0.995
     )
 
-    recent_volume = fmean(bar.volume for bar in intraday[-3:])
-    baseline_bars = intraday[-13:-3]
+    recent_volume = max(
+        fmean(bar.volume for bar in intraday[-3:]),
+        fmean(bar.volume for bar in intraday[-4:-1]),
+    )
+    baseline_bars = intraday[-14:-4] if len(intraday) >= 14 else intraday[-13:-3]
     baseline_volume = fmean(bar.volume for bar in baseline_bars)
     volume_ratio = recent_volume / baseline_volume if baseline_volume > 0 else 0.0
     hour_start = intraday[-13].close if len(intraday) >= 13 else intraday[0].close

@@ -287,6 +287,51 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-25 19:40 KST — PC-C → PC-C / PC-D
+
+- 작업 PC alias: `PC-C`
+- 작업 경로: `C:\Test`
+- 요청 목표: 키움 상시 모의투자 3개월 재신청(`2027-02-25` 만료) 및 AWS 모의 시크릿 교체 확인, 계산식 4종 보완 반영, `closing-v0.3.2` Docker 이미지 빌드·ECR 업로드·앱 스택 업데이트, `11/26` 시작 새 5회 모의 batch 계획·관리자 CloudShell 무장(`ARMED`) 완료
+- 완료한 작업:
+  - **1. 키움 모의투자 재신청 및 AWS Secrets Manager 갱신 확인**:
+    - 사용자가 3개월(`2027-02-25` 만료) 모의투자 App Key/Secret을 발급받고 `upload_paper_secrets.py --update-kiwoom-demo`로 업로드 완료.
+    - `DescribeSecret`(비밀값 미조회)로 `stock-automation-paper/kiwoom-demo-ow4CYm`의 `LastChangedDate = 2026-11-25 19:13:02 KST`, `DeletedDate = None` 확인.
+  - **2. 계산식 4종 보완 구현 및 검증 (`closing-v0.3.2`)**:
+    - `config.py`: `maximum_ma5_distance_pct`를 `8.0% → 11.0%`로 조정하여 정배열 종목이 당일 `+7~8%` 돌파 시 탈락하는 왜곡 해소.
+    - `indicators.py`: `five_min_volume_ratio` 계산 시 미완성 마지막 5분봉으로 인한 과소평가를 막기 위해 `max(mean(intraday[-3:]), mean(intraday[-4:-1]))`을 사용하고, `breakout_holds` 기준선 윈도우를 `intraday[-25:-6]`(최근 30분 돌파·눌림 구간 제외) 및 `close >= breakout_level * 0.998`로 보정.
+    - `engine.py`: 장중 거래량 점수에서 일간 거래량 배율(`min(q.volume_ratio, 1.5)`)을 하한 보조로 반영하고, `last_hour_return_pct`가 `+4.0%` 초과(`4.0% ~ 8.0%`)일 때 즉시 `0점`이 되는 절벽을 `8.0 - last_hour_return` 선형 감쇠로 완화(과거 24개 스냅샷 재검증 시 `11/12 267850 아시아나IDT` `15:10` 점수가 `59.16 → 63.16점`으로 정상 통과하며 `15:20` 막판 급락 시에는 여전히 안전하게 탈락).
+  - **3. `closing-v0.3.2` Docker 이미지 빌드·ECR 업로드·앱 스택 갱신**:
+    - `stock-automation:paper-20261125` 빌드(`--provenance=false --sbom=false`) → `runtime/upload_ecr_paper_20261125.py`로 ECR 업로드 및 digest 다운로드·42개 소스 해시·CLI 검증 통과(`runtime/ecr-paper-20261125-result.json`).
+    - `runtime/update_app_image_20261125.py`로 `stock-automation-paper` 앱 스택 `ImageUri` 업데이트 완료(`UPDATE_COMPLETE`, TaskDefinition 리비전 `8`, 정기 스케줄 `DISABLED` 유지, `demo`, `LIVE_ORDER_ENABLED=0`).
+  - **4. `11/26` 시작 새 5회 모의 batch 준비 및 관리자 CloudShell `ARMED` 완료 (`11/26, 11/27, 11/30, 12/01, 12/02` 진입, `12/03` 최종 청산)**:
+    - `infra/paper_batch.py` 및 `infra/paper-five-session-batch.yaml`: 이전 batch가 중간 회차에서 `HALT`된 뒤 마지막 회차 `REPORT_AM`까지 `open_positions=0, network_stopped_and_idle=True`로 깨끗하게 종료되고 운영자가 `STOP.json`(`reconciled_halt: True`)으로 펜싱한 경우, 마지막 완료 회차(`index 1: 2026-11-12`)와 최종 `REPORT_AM`의 `ledger_digest`를 대조해 이어 시작할 수 있도록 보강.
+    - `runtime/prepare_paper_batch_20261125.py`, `runtime/check_paper_batch_20261125.py`, `runtime/make_batch_admin_20261125.py` 실행 완료 → 오프라인 계획·템플릿 검증(`PASS`) 및 관리자 CloudShell 스크립트 `runtime/paper_batch_v032_admin.py` 생성 완료.
+    - 사용자 관리자 CloudShell 실행 완료: 1차 `RECONCILED_HALTED_PARENT_BATCH_FENCED` → `STACK_STATUS=UPDATE_COMPLETE` → `DEPLOYMENT_VERIFIED` → `REVIEW_ONLY`; 2차 `--arm`: `STACK_ALREADY_UPDATED` → `DEPLOYMENT_VERIFIED` → `BATCH_V032_ARMED; 15/15 verified; parent success required; no real orders`.
+    - 작업 계정(`stock-paper-operator`) `paper_operations.py status --batch-plan runtime/paper-batch-plan-20261125-v032.json` 재조회: `ARMED`, `HALT/STOP` 없음, 지갑 `#200K-20261103` 가용 현금 `200,000원`, 중계 서버 `stopped`, 실행 작업 `0`.
+- 변경 파일:
+  - `stock-automation/src/stock_automation/config.py`
+  - `stock-automation/src/stock_automation/indicators.py`
+  - `stock-automation/src/stock_automation/engine.py`
+  - `stock-automation/infra/paper_batch.py`
+  - `stock-automation/infra/paper-five-session-batch.yaml`
+  - `stock-automation/tests/test_indicators.py`
+  - `stock-automation/tests/test_engine.py`
+  - `stock-automation/tests/test_paper_batch.py`
+  - `Codex_세션간_공동_인수인계.md`
+  - `docs/운영 검증/공동_인수인계_세션기록_보관.md`
+- 추가·변경 테스트:
+  - `tests/test_indicators.py`: `test_incomplete_last_five_minute_bar_does_not_crush_volume_ratio_or_breakout_hold` 추가
+  - `tests/test_engine.py`: `test_ma5_distance_up_to_11pct_and_consolidating_after_breakout_still_qualify` 추가
+  - `tests/test_paper_batch.py`: `test_reconciled_halt_after_final_clean_report_is_accepted` 추가
+- 전체 테스트 결과: `python -m unittest discover -s stock-automation/tests -v` → **586개 실행, 586개 통과 (`OK, skipped=2`)**, `compileall` 및 `git diff --check` 통과
+- 수동 검증 결과: ECR 이미지 다운로드 해시 대조(42개 파일), 앱 스택 리비전 8 반영 확인, 관리자 CloudShell `BATCH_V032_ARMED` 및 `paper_operations.py status` 확인 완료
+- 실패·미확인 사항: 없음
+- 남은 위험: 없음 (`11/26` 오전 `09:45` `GATE`부터 새 5회 모의 batch 자동 시작)
+- 실거래 상태: `비활성화 / 비상정지 ON / 실제 주문 없음`
+- 다음 Codex의 첫 작업: `11/26` `09:45` `GATE` 및 `14:50~15:20` 첫 회차 실행 결과를 `paper_operations.py status --batch-plan runtime/paper-batch-plan-20261125-v032.json` 및 텔레그램 알림으로 확인한다.
+- 사용자에게 확인받을 사항: 로컬 커밋들의 `origin/main` 푸시 여부
+- 전달 파일 버전 또는 복사시각: `2026-11-25 19:40 KST`
+
 ### 2026-11-13 16:10 KST — PC-C → PC-C / PC-D
 
 - 작업 PC alias: `PC-C`
@@ -410,18 +455,6 @@ python -m compileall -q src tests
 - 주의: `tools/paper_operations.py`의 기본 `--batch-plan`은 여전히 11/02 계획이다. 새 batch는 `--batch-plan runtime/paper-batch-plan-20261110-v031.json`으로 조회한다(기본값 변경은 코드 변경이라 미반영). stop은 작업 계정 S3 쓰기 권한이 없어 관리자 필요(이전과 같음).
 - 다음: 11/11 09:25 GATE·14:50~15:20 첫 판단 결과 확인(텔레그램·status). 거래량 효과는 새 스냅샷의 탈락 사유 집계로 확인. 종가 강도 0.55는 결과 후 사용자 결정.
 - 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음. 이 batch는 모의 원장만 기록.
-
-### 2026-11-10 22:00 KST PC-C / Claude → PC-C / closing-v0.3.1 모의 배포: 앱 이미지 교체 완료, 새 5회 batch 관리자 실행 대기
-
-- 사용자 승인("다 추천대로", "승인"): 챔피언 읽기 확인, v0.3.1을 closing-v0.4보다 먼저, 모의 배포. 기존 200K 지갑(`200K-20261103`) 계속 사용(사용자에게 변경 추천 설명 후 승인).
-- 챔피언: 작업 계정 S3 읽기 — `config/rules/` 비어 있음(챔피언 없음).
-- 이전 batch(11/03~11/10): 5회 GATE READY·ENTRY_1520/EXIT_0910 COMPLETED·REPORT_AM REPORTED, HALT/STOP 없음, 잔액 200000.
-- 이미지: Docker Desktop 기동 → `stock-automation:paper-20261110` 빌드(내부 `closing-v0.3.1`, `excludes_nxt=False`, uid 65534) → `runtime/upload_ecr_paper_20261110.py`로 ECR 업로드, 다운로드 검증 소스 42개 일치·CLI PASS(`runtime/ecr-paper-20261110-result.json`). 취약점 스캔 미실행. 소스 = `b078407` + 커밋 전 변경(실거래 경로 수정분 포함).
-- 앱 스택(작업 계정, `runtime/update_app_image_20261110.py`): 배포 템플릿 = 저장소 `cloudformation.yaml` 확인 후 `ImageUri`만 변경. 변경 세트 = TaskDefinition 교체 + 예약 대상 참조만 → `UPDATE_COMPLETE`, 작업 정의 리비전 7, 예약 DISABLED 유지, demo, `LIVE_ORDER_ENABLED=0`(`runtime/paper-app-image-update-20261110.json`).
-- 새 batch(로컬·AWS 읽기만, `runtime/prepare_paper_batch_20261110.py`): 진입 11/11·12·13·16·17, 마지막 청산 11/18. 11/19(수능)는 승인 달력 `special_session_review_dates`로 차단돼 11/18 진입 불가 → 시작을 11/11로 당김(허용 회차 2·3·5). `batch_session`은 부모 마지막 청산일(11/10) 시작만 허용하므로 부모 = 이전 batch index 4의 `stopped_batch_session`. 오프라인 검사 PASS, cfn-lint 0(`runtime/check_paper_batch_20261110.py`).
-- 관리자 스크립트 `runtime/paper_batch_v031_admin.py`(생성기 `make_batch_admin_20261110.py` = 11/02 방식 + 앞단 `stop_finished_parent`: 부모 ARMED·HALT 없음·마지막 REPORT_AM REPORTED일 때만 부모 루트 `STOP.json`(if-none-match) 저장). 가짜 S3 5가지 경우 통과. 실제 부모 상태 읽기: ARMED, HALT/STOP 없음, 마지막 REPORTED. **사용자 관리자 CloudShell 실행 대기, 11/11 09:35 전 필수**(넘기면 날짜를 바꾼 계획 재준비).
-- 코드 변경 없음(이번 기록 범위). 전체 테스트는 직전 기록의 572개 OK 이후 코드 변경 없어 재실행 안 함.
-- 실거래 상태: 변경 없음. 비상정지 ON, 주문 가능 작업 정의 없음.
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 

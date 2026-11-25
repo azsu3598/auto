@@ -18,7 +18,7 @@ class StrategyConfig:
     preferred_max_price: int = 50_000
     hard_max_price: int = 150_000
     maximum_day_gain_pct: float = 15.0
-    maximum_ma5_distance_pct: float = 8.0
+    maximum_ma5_distance_pct: float = 11.0
     market_weakness_start_pct: float = -1.0
     market_weakness_penalty_per_pct: float = 5.0
     maximum_market_decline_pct: float = -3.0

@@ -32,6 +32,25 @@ class IndicatorTests(unittest.TestCase):
         self.assertTrue(features.breakout_holds)
         self.assertGreater(features.vwap, 0)
 
+    def test_incomplete_last_five_minute_bar_does_not_crush_volume_ratio_or_breakout_hold(self):
+        daily = [
+            Bar(str(i), 10_000 + i * 5, 10_100 + i * 5, 9_950 + i * 5, 10_050 + i * 5, 100_000)
+            for i in range(30)
+        ]
+        minutes = [
+            Bar(f"{i:02d}", 10_100, 10_200, 10_050, 10_150, 1_000)
+            for i in range(30)
+        ]
+        # Breakout occurs 20-25 minutes before cutoff (indices 24..28) and holds;
+        # the final bar (index 29) has just opened with tiny partial volume.
+        for i in range(24, 29):
+            minutes[i] = Bar(f"{i:02d}", 10_210, 10_260, 10_205, 10_240, 2_500)
+        minutes[29] = Bar("29", 10_235, 10_245, 10_220, 10_235, 120)
+
+        features = compute_features(daily, minutes)
+        self.assertTrue(features.breakout_holds)
+        self.assertGreater(features.five_min_volume_ratio, 1.5)
+
 
 if __name__ == "__main__":
     unittest.main()

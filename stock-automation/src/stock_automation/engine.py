@@ -234,7 +234,10 @@ class ClosingBetEngine:
         score += 8.0  # already verified above a rising 5-minute MA20
         score += 5.0  # already verified above same-session VWAP
 
-        intraday_volume_ratio = q.five_min_volume_ratio or q.volume_ratio
+        intraday_volume_ratio = max(
+            q.five_min_volume_ratio or 0.0,
+            min(q.volume_ratio, 1.5),
+        )
         score += min(8.0, max(0.0, (intraday_volume_ratio - 1.0) * 8.0))
         if q.higher_lows is True:
             score += 4.0
@@ -243,6 +246,8 @@ class ClosingBetEngine:
         last_hour_return = q.last_hour_return_pct
         if last_hour_return is not None and 0.15 <= last_hour_return <= 4.0:
             score += 4.0
+        elif last_hour_return is not None and 4.0 < last_hour_return <= 8.0:
+            score += 8.0 - last_hour_return
         elif last_hour_return is not None and last_hour_return < -0.5:
             score -= 6.0
 
