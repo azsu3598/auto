@@ -609,3 +609,262 @@ def _current_quote(client: Any, code: str) -> tuple[datetime, int]:
     if not (len(date_text) == 8 and len(time_text) == 6 and date_text.isdigit() and time_text.isdigit()):
         raise RuntimeError("quote time is missing; freshness cannot be verified")
     return datetime.strptime(date_text + time_text, "%Y%m%d%H%M%S").replace(tzinfo=KST), price
+
+
+def closing_build(args) -> int:
+    """Build and print a period-approved live closing-bet specification (no AWS calls)."""
+    from .config import StrategyConfig
+    from .live_closing import (
+        MAX_CONSECUTIVE_LOSSES,
+        MAX_LIVE_CAPITAL,
+        MAX_LIVE_CUMULATIVE_LOSS,
+        MAX_LIVE_DAILY_LOSS,
+        LiveClosingApproval,
+        validate_approval,
+    )
+
+    dates = tuple(d.strip() for d in args.dates.split(",") if d.strip())
+    approval = LiveClosingApproval(
+        account_alias=args.account_alias.strip(),
+        start_date=dates[0] if dates else "",
+        end_date=dates[-1] if dates else "",
+        approved_dates=dates,
+        rule_version=args.rule_version or StrategyConfig().rule_version,
+        max_order_amount=args.max_order_amount or MAX_LIVE_CAPITAL,
+        max_total_exposure=args.max_total_exposure or MAX_LIVE_CAPITAL,
+        max_daily_loss=args.max_daily_loss or MAX_LIVE_DAILY_LOSS,
+        max_cumulative_loss=args.max_cumulative_loss or MAX_LIVE_CUMULATIVE_LOSS,
+        max_consecutive_losses=args.max_consecutive_losses or MAX_CONSECUTIVE_LOSSES,
+    )
+    validate_approval(approval)
+    print(json.dumps({
+        "approval_id": approval.approval_id,
+        "approval_sha256": approval.sha256,
+        "approval_json": approval.canonical(),
+        "period_start_utc": (
+            datetime.fromisoformat(f"{approval.start_date}T00:00:00+09:00")
+            .astimezone(timezone.utc)
+            .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        ),
+        "period_end_utc": (
+            datetime.fromisoformat(f"{approval.end_date}T23:59:59+09:00")
+            .astimezone(timezone.utc)
+            .strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        ),
+        "kill_switch_backstop_kst": f"{approval.end_date}T16:00:00",
+        "next": f"approve with live-closing-approve --confirm {approval.sha256}",
+    }, ensure_ascii=False, indent=2))
+    return 0
+
+
+def closing_approve(args) -> int:
+    """Persist one hash-verified live closing-bet period approval (no orders)."""
+    from .live_closing import LiveClosingApproval, LiveClosingStore, validate_approval
+
+    now = datetime.now(KST)
+    approval = LiveClosingApproval.from_json(args.approval_json)
+    validate_approval(approval)
+    _approved_account_alias(approval.account_alias)
+    if args.confirm != approval.sha256:
+        raise RuntimeError("confirmation does not match the exact approval SHA-256")
+    store = _store(args.table)
+    if not LiveClosingStore(store.ddb, store.table_name).approve_period(approval, approved_at=now):
+        raise RuntimeError("this exact period approval already exists; it was not overwritten")
+    print(json.dumps({
+        "status": "CLOSING_PERIOD_APPROVED",
+        "approval_id": approval.approval_id,
+        "start_date": approval.start_date,
+        "end_date": approval.end_date,
+    }, ensure_ascii=False))
+    return 0
+
+
+def closing_run(args) -> int:
+    """Run one bounded live closing-bet phase inside the approved period."""
+    import boto3
+    from .calendar import TradingCalendar
+    from .live_closing import (
+        CLOSING_LIVE_STRATEGY,
+        LiveClosingRuntime,
+        LiveClosingStore,
+        run_closing_entry,
+        run_closing_exit,
+        run_closing_reconcile,
+    )
+    from .notifications import build_notifier
+
+    store = _store(args.table)
+    closing_store = LiveClosingStore(store.ddb, store.table_name)
+    loaded = closing_store.load_approval(args.approval_id)
+    if loaded is None:
+        raise RuntimeError("approved live closing period was not found")
+    approval = loaded["approval"]
+    account_alias = _approved_account_alias(approval.account_alias)
+    raw, read = _real_clients()
+    s3 = boto3.client("s3")
+    paper_bucket = os.getenv("PAPER_BUCKET", "").strip()
+    calendar_key = os.getenv("TRADING_CALENDAR_KEY", "config/calendar/current.json")
+    base_policy = _policy()
+    policy = replace(
+        base_policy,
+        allowed_strategies=tuple(dict.fromkeys((*base_policy.allowed_strategies, CLOSING_LIVE_STRATEGY))),
+        maximum_order_amount=min(base_policy.maximum_order_amount, approval.max_order_amount),
+        maximum_total_exposure=min(base_policy.maximum_total_exposure, approval.max_total_exposure),
+        maximum_daily_loss=min(base_policy.maximum_daily_loss, approval.max_daily_loss),
+        maximum_buy_slippage_pct=max(base_policy.maximum_buy_slippage_pct, 1.0),
+    )
+    notifier = build_notifier(
+        os.getenv("NOTIFICATION_CHANNEL", "disabled"),
+        boto3.client("secretsmanager"),
+        os.getenv("NOTIFICATION_SECRET_ARN"),
+    )
+
+    def load_paper_decision(trade_date: str):
+        if not paper_bucket:
+            return None
+        key = f"runs/{trade_date.replace('-', '/')}/KRX_1520/decision.json"
+        try:
+            body = s3.get_object(Bucket=paper_bucket, Key=key)["Body"].read().decode("utf-8")
+            return json.loads(body)
+        except Exception as exc:
+            code = getattr(exc, "response", {}).get("Error", {}).get("Code")
+            if code in {"NoSuchKey", "404", "NotFound"}:
+                return None
+            raise
+
+    def load_calendar():
+        if not paper_bucket:
+            raise RuntimeError("PAPER_BUCKET is required to load trading calendar")
+        raw_cal = s3.get_object(Bucket=paper_bucket, Key=calendar_key)["Body"].read().decode("utf-8")
+        return TradingCalendar.from_dict(json.loads(raw_cal))
+
+    def submit_order(
+        *,
+        side: OrderSide,
+        code: str,
+        name: str,
+        quantity: int,
+        limit_price: int,
+        reference_price: int,
+        reference_at: datetime,
+        account_alias: str,
+        event_id: str,
+    ) -> dict[str, Any]:
+        now = datetime.now(KST)
+        intent = build_order_intent(
+            event_id=event_id,
+            strategy=CLOSING_LIVE_STRATEGY,
+            side=side,
+            code=code,
+            name=name,
+            quantity=quantity,
+            limit_price=limit_price,
+            reference_price=reference_price,
+            reference_at=reference_at,
+            created_at=now,
+            account_alias=account_alias,
+            ttl_seconds=policy.approval_ttl_seconds,
+        )
+        if not store.create_pending(intent, created_at=now):
+            raise RuntimeError("duplicate live closing order intent")
+        order_approval = UserApproval(
+            intent_id=intent.intent_id,
+            challenge=approval_challenge(intent),
+            approved_at=now,
+            approved_by="USER",
+        )
+        if not store.approve(intent, order_approval, updated_at=now):
+            raise RuntimeError("order approval state changed concurrently")
+        if not store.acquire_execution_lock(intent.intent_id, acquired_at=now):
+            raise RuntimeError("another live execution is in progress")
+        try:
+            exit_code = _execute_locked(
+                SimpleNamespace(exchange="KRX"),
+                store,
+                store.load(intent.intent_id),
+                account_alias,
+                now,
+                policy,
+            )
+        finally:
+            store.release_execution_lock(intent.intent_id)
+        executed = store.load(intent.intent_id)
+        if exit_code != 0 or executed is None or executed.broker_order is None:
+            return {"status": "REJECTED" if exit_code == 3 else "FAILED", "intent_id": intent.intent_id}
+        return {
+            "status": "BROKER_ACCEPTED",
+            "intent_id": intent.intent_id,
+            "broker_order_no": executed.broker_order.broker_order_no,
+        }
+
+    def reconcile_order(intent_id: str) -> dict[str, Any]:
+        now = datetime.now(KST)
+        stored = store.load(intent_id)
+        if stored is None or stored.broker_order is None:
+            raise RuntimeError("acknowledged order missing during reconcile")
+        broker = KiwoomLiveBroker(read, account_alias=account_alias)
+        status = broker.order_status(stored.broker_order, checked_at=now)
+        if status.status_text == "NOT_FOUND_REQUIRES_MANUAL_RECONCILIATION":
+            store.set_kill_switch(account_alias=account_alias, active=True, updated_at=now)
+            raise RuntimeError("broker order not found during reconciliation")
+        rec = store.reconcile_fill(stored.broker_order, status)
+        return {
+            "state": rec.state.value,
+            "filled_quantity": status.filled_quantity,
+            "remaining_quantity": status.remaining_quantity,
+            "average_fill_price": status.average_fill_price,
+        }
+
+    def cancel_order(intent_id: str) -> dict[str, Any]:
+        now = datetime.now(KST)
+        stored = store.load(intent_id)
+        if stored is None or stored.broker_order is None:
+            return {"status": "NO_ORDER"}
+        broker = KiwoomLiveBroker(raw, account_alias=account_alias, read_client=read)
+        status = broker.order_status(stored.broker_order, checked_at=now)
+        store.reconcile_fill(stored.broker_order, status)
+        if status.remaining_quantity <= 0:
+            return {"status": "ALREADY_FILLED"}
+        cancellation = broker.cancel_order(
+            stored.broker_order,
+            quantity=status.remaining_quantity,
+            requested_at=now,
+        )
+        store.mark_cancel_acknowledged(cancellation)
+        return {"status": "CANCEL_ACKNOWLEDGED", "cancelled_quantity": cancellation.cancelled_quantity}
+
+    def program_and_broker_holdings(alias: str) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+        guard = store.load_account_guard()
+        if guard is None or guard.account_alias != alias:
+            raise RuntimeError("protected account baseline missing or mismatched")
+        broker_holdings = KiwoomLiveBroker(read, account_alias=alias).holdings(exchange="KRX")
+        return broker_holdings, guard.protected_holdings, store.program_positions()
+
+    runtime = LiveClosingRuntime(
+        live_order_enabled=lambda: os.getenv("LIVE_ORDER_ENABLED", "") == "1",
+        kill_switch_active=lambda alias: store.kill_switch_active(account_alias=alias),
+        set_kill_switch_on=lambda alias, _reason: store.set_kill_switch(
+            account_alias=alias, active=True, updated_at=datetime.now(KST)
+        ),
+        load_paper_decision=load_paper_decision,
+        load_calendar=load_calendar,
+        current_quote=lambda code: _current_quote(read, code),
+        submit_order=submit_order,
+        reconcile_order=reconcile_order,
+        cancel_order=cancel_order,
+        program_and_broker_holdings=program_and_broker_holdings,
+        now=lambda: datetime.now(KST),
+        sleep=time.sleep,
+        notify=notifier.notify if notifier is not None else None,
+    )
+
+    if args.phase == "ENTRY_1522":
+        output = run_closing_entry(closing_store, args.approval_id, runtime)
+    elif args.phase == "RECONCILE_1531":
+        output = run_closing_reconcile(closing_store, args.approval_id, runtime)
+    elif args.phase == "EXIT_0910":
+        output = run_closing_exit(closing_store, args.approval_id, runtime)
+    else:
+        raise RuntimeError(f"unsupported closing phase: {args.phase}")
+    print(json.dumps(output, ensure_ascii=False))
+    return 0 if output.get("status") not in {"FAILED", "HALTED"} else 7

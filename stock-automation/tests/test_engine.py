@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -227,7 +228,11 @@ class ClosingBetEngineTests(unittest.TestCase):
         self.assertNotIn("CATALYST_CONFIRMED", unverified.reasons)
         self.assertIn("CATALYST_UNKNOWN", unverified.risks)
         self.assertIn("CATALYST_UNKNOWN", missing.risks)
-        decision = engine.evaluate(snapshot(quote(catalyst="", catalyst_score=0.0)), cash=600_000)
+        # closing-v0.3.2 caps the daily-ratio fallback at 1.5x, so give the quote the
+        # five-minute ratio the Kiwoom path always computes (as in live snapshots).
+        decision = engine.evaluate(
+            snapshot(quote(catalyst="", catalyst_score=0.0, five_min_volume_ratio=1.8)), cash=600_000
+        )
         self.assertEqual(DecisionType.BUY, decision.decision)
 
     def test_dart_risk_disclosure_blocks_entry(self):

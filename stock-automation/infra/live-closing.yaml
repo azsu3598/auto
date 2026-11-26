@@ -1,0 +1,405 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Period-approved small-cap live closing-bet stack: isolated live ledger, independent NAT schedules, read-only paper decision exception, default DISABLED",
+  "Parameters": {
+    "ImageUri": {
+      "Type": "String",
+      "AllowedPattern": "^[0-9]{12}[.]dkr[.]ecr[.]ap-northeast-2[.]amazonaws[.]com/[a-z0-9-]+@sha256:[0-9a-f]{64}$",
+      "Description": "ECR image URI pinned by digest only"
+    },
+    "ApprovedAccountAlias": {"Type": "String", "AllowedPattern": "^[a-z0-9-]{1,32}$"},
+    "KiwoomRealSecretArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:secretsmanager:ap-northeast-2:[0-9]{12}:secret:stock-automation-live/kiwoom-real-[A-Za-z0-9]{6}$"
+    },
+    "PaperBucketName": {
+      "Type": "String",
+      "AllowedPattern": "^stock-automation-paper-[0-9]{12}-ap-northeast-2$",
+      "Description": "Paper artifact bucket from which only runs/*/KRX_1520/decision.json and config/calendar/current.json may be read"
+    },
+    "ControlFunctionArn": {
+      "Type": "String",
+      "AllowedPattern": "^arn:aws:lambda:ap-northeast-2:[0-9]{12}:function:[a-zA-Z0-9-_]+$",
+      "Description": "NAT start/stop Lambda ARN so live closing exits never depend on the paper batch schedule"
+    },
+    "LiveClusterArn": {"Type": "String", "AllowedPattern": "^arn:aws:ecs:ap-northeast-2:[0-9]{12}:cluster/stock-automation-live$"},
+    "LiveTaskDefinitionArn": {"Type": "String", "AllowedPattern": "^arn:aws:ecs:ap-northeast-2:[0-9]{12}:task-definition/stock-automation-live:[0-9]+$"},
+    "LiveExecutionRoleArn": {"Type": "String", "AllowedPattern": "^arn:aws:iam::[0-9]{12}:role/stock-live/stock-live-execution$"},
+    "SubnetIds": {"Type": "List<AWS::EC2::Subnet::Id>", "Description": "Private subnet that routes via the fixed-IP NAT"},
+    "SecurityGroupIds": {"Type": "List<AWS::EC2::SecurityGroup::Id>"},
+    "NotificationSecretArn": {
+      "Type": "String",
+      "Default": "",
+      "AllowedPattern": "^$|^arn:aws:secretsmanager:ap-northeast-2:[0-9]{12}:secret:[a-zA-Z0-9/_-]+$"
+    },
+    "ApprovalId": {"Type": "String", "AllowedPattern": "^LCAP-[0-9a-f]{16}$"},
+    "ScheduleState": {
+      "Type": "String",
+      "Default": "DISABLED",
+      "AllowedValues": ["DISABLED", "ENABLED"],
+      "Description": "Remains DISABLED until separate explicit user approval and kill-switch OFF"
+    },
+    "PeriodStart": {
+      "Type": "String",
+      "AllowedPattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "PeriodEnd": {
+      "Type": "String",
+      "AllowedPattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "KillSwitchBackstopAt": {
+      "Type": "String",
+      "AllowedPattern": "^20[0-9]{2}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:00$",
+      "Description": "KST one-time timestamp that turns the live kill switch ON automatically when the approved period ends"
+    },
+    "MaxOrderAmount": {"Type": "Number", "Default": 100000, "MinValue": 1, "MaxValue": 100000},
+    "MaxTotalExposure": {"Type": "Number", "Default": 100000, "MinValue": 1, "MaxValue": 100000},
+    "MaxDailyLoss": {"Type": "Number", "Default": 5000, "MinValue": 1, "MaxValue": 5000}
+  },
+  "Conditions": {
+    "HasNotificationSecret": {"Fn::Not": [{"Fn::Equals": [{"Ref": "NotificationSecretArn"}, ""]}]}
+  },
+  "Resources": {
+    "ClosingLiveTaskRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "stock-live-closing-task",
+        "Path": "/stock-live/",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+        },
+        "Policies": [{
+          "PolicyName": "live-closing-table-and-paper-decision-read-only",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "LiveOrderLedger",
+                "Effect": "Allow",
+                "Action": ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem", "dynamodb:ConditionCheckItem", "dynamodb:Scan"],
+                "Resource": {"Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/stock-automation-live"}
+              },
+              {
+                "Sid": "ReleaseExecutionLockOnly",
+                "Effect": "Allow",
+                "Action": "dynamodb:DeleteItem",
+                "Resource": {"Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/stock-automation-live"},
+                "Condition": {"ForAllValues:StringEquals": {"dynamodb:LeadingKeys": ["CONTROL#LIVE_EXECUTION_LOCK"]}}
+              },
+              {
+                "Sid": "ReadOnlyPaperDecisionAndCalendar",
+                "Effect": "Allow",
+                "Action": ["s3:GetObject"],
+                "Resource": [
+                  {"Fn::Sub": "arn:${AWS::Partition}:s3:::${PaperBucketName}/runs/*/KRX_1520/decision.json"},
+                  {"Fn::Sub": "arn:${AWS::Partition}:s3:::${PaperBucketName}/config/calendar/current.json"}
+                ]
+              },
+              {
+                "Sid": "NeverWritePaperS3OrTouchPaperLedger",
+                "Effect": "Deny",
+                "Action": ["dynamodb:*", "s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:ListBucket"],
+                "Resource": [
+                  {"Fn::Sub": "arn:${AWS::Partition}:dynamodb:${AWS::Region}:${AWS::AccountId}:table/stock-automation-paper"},
+                  {"Fn::Sub": "arn:${AWS::Partition}:s3:::${PaperBucketName}"},
+                  {"Fn::Sub": "arn:${AWS::Partition}:s3:::${PaperBucketName}/*"}
+                ]
+              }
+            ]
+          }
+        }]
+      }
+    },
+    "ClosingLiveExecutionRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "RoleName": "stock-live-closing-execution",
+        "Path": "/stock-live/",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{"Effect": "Allow", "Principal": {"Service": "ecs-tasks.amazonaws.com"}, "Action": "sts:AssumeRole"}]
+        },
+        "ManagedPolicyArns": ["arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"],
+        "Policies": [{
+          "PolicyName": "read-real-and-optional-telegram-secrets",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": {
+              "Fn::If": [
+                "HasNotificationSecret",
+                [{"Effect": "Allow", "Action": "secretsmanager:GetSecretValue", "Resource": [{"Ref": "KiwoomRealSecretArn"}, {"Ref": "NotificationSecretArn"}]}],
+                [{"Effect": "Allow", "Action": "secretsmanager:GetSecretValue", "Resource": [{"Ref": "KiwoomRealSecretArn"}]}]
+              ]
+            }
+          }
+        }]
+      }
+    },
+    "ClosingLiveTaskDefinition": {
+      "Type": "AWS::ECS::TaskDefinition",
+      "Properties": {
+        "Tags": [{"Key": "Project", "Value": "stock-automation-live"}],
+        "Family": "stock-automation-live-closing",
+        "Cpu": "256",
+        "Memory": "512",
+        "NetworkMode": "awsvpc",
+        "RequiresCompatibilities": ["FARGATE"],
+        "ExecutionRoleArn": {"Fn::GetAtt": ["ClosingLiveExecutionRole", "Arn"]},
+        "TaskRoleArn": {"Fn::GetAtt": ["ClosingLiveTaskRole", "Arn"]},
+        "Volumes": [{"Name": "runtime-tmp"}],
+        "ContainerDefinitions": [{
+          "Name": "stock-automation-live",
+          "Image": {"Ref": "ImageUri"},
+          "Essential": true,
+          "User": "65534:65534",
+          "ReadonlyRootFilesystem": true,
+          "LinuxParameters": {"Capabilities": {"Drop": ["ALL"]}, "InitProcessEnabled": true},
+          "MountPoints": [{"SourceVolume": "runtime-tmp", "ContainerPath": "/tmp", "ReadOnly": false}],
+          "Command": ["--help"],
+          "StopTimeout": 120,
+          "Environment": [
+            {"Name": "KIWOOM_MODE", "Value": "real"},
+            {"Name": "KIWOOM_TOKEN_STORE", "Value": "memory"},
+            {"Name": "LIVE_ORDER_ENABLED", "Value": "1"},
+            {"Name": "LIVE_ORDER_TABLE", "Value": "stock-automation-live"},
+            {"Name": "LIVE_APPROVED_ACCOUNT_ALIAS", "Value": {"Ref": "ApprovedAccountAlias"}},
+            {"Name": "PAPER_BUCKET", "Value": {"Ref": "PaperBucketName"}},
+            {"Name": "TRADING_CALENDAR_KEY", "Value": "config/calendar/current.json"},
+            {"Name": "LIVE_MAX_ORDER_AMOUNT", "Value": {"Ref": "MaxOrderAmount"}},
+            {"Name": "LIVE_MAX_TOTAL_EXPOSURE", "Value": {"Ref": "MaxTotalExposure"}},
+            {"Name": "LIVE_MAX_DAILY_LOSS", "Value": {"Ref": "MaxDailyLoss"}},
+            {"Name": "LIVE_MAX_OPEN_POSITIONS", "Value": "1"},
+            {"Name": "LIVE_MAX_DAILY_BUY_ORDERS_PER_CODE", "Value": "1"},
+            {"Name": "NOTIFICATION_CHANNEL", "Value": {"Fn::If": ["HasNotificationSecret", "telegram", "disabled"]}},
+            {"Name": "NOTIFICATION_SECRET_ARN", "Value": {"Ref": "NotificationSecretArn"}}
+          ],
+          "Secrets": [
+            {"Name": "APP_KEY", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:app_key::"}},
+            {"Name": "APP_SECRET", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:app_secret::"}},
+            {"Name": "KIWOOM_ACCOUNT_NUMBER", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:account_number::"}},
+            {"Name": "LIVE_ACCOUNT_FINGERPRINT_SALT", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:fingerprint_salt::"}},
+            {"Name": "LIVE_APPROVED_ACCOUNT_FINGERPRINT", "ValueFrom": {"Fn::Sub": "${KiwoomRealSecretArn}:approved_fingerprint::"}}
+          ],
+          "LogConfiguration": {
+            "LogDriver": "awslogs",
+            "Options": {
+              "awslogs-group": "/stock-automation/live",
+              "awslogs-region": {"Ref": "AWS::Region"},
+              "awslogs-stream-prefix": "closing"
+            }
+          }
+        }]
+      }
+    },
+    "SchedulerRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Path": "/stock-live/",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [{
+            "Effect": "Allow",
+            "Principal": {"Service": "scheduler.amazonaws.com"},
+            "Action": "sts:AssumeRole",
+            "Condition": {"StringEquals": {"aws:SourceAccount": {"Ref": "AWS::AccountId"}}}
+          }]
+        },
+        "Policies": [{
+          "PolicyName": "run-live-closing-and-independent-nat",
+          "PolicyDocument": {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "RunOnlyClosingAndLockedTasks",
+                "Effect": "Allow",
+                "Action": "ecs:RunTask",
+                "Resource": [{"Ref": "ClosingLiveTaskDefinition"}, {"Ref": "LiveTaskDefinitionArn"}],
+                "Condition": {"ArnEquals": {"ecs:cluster": {"Ref": "LiveClusterArn"}}}
+              },
+              {
+                "Sid": "PassOnlyLiveRoles",
+                "Effect": "Allow",
+                "Action": "iam:PassRole",
+                "Resource": [
+                  {"Fn::GetAtt": ["ClosingLiveExecutionRole", "Arn"]},
+                  {"Fn::GetAtt": ["ClosingLiveTaskRole", "Arn"]},
+                  {"Ref": "LiveExecutionRoleArn"}
+                ],
+                "Condition": {"StringEquals": {"iam:PassedToService": "ecs-tasks.amazonaws.com"}}
+              },
+              {
+                "Sid": "ControlIndependentNatWindow",
+                "Effect": "Allow",
+                "Action": "lambda:InvokeFunction",
+                "Resource": {"Ref": "ControlFunctionArn"}
+              }
+            ]
+          }
+        }]
+      }
+    },
+    "NatStartPmSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-nat-start-pm",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": "cron(15 15 ? * MON-FRI *)",
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "StartDate": {"Ref": "PeriodStart"},
+        "EndDate": {"Ref": "PeriodEnd"},
+        "Target": {
+          "Arn": {"Ref": "ControlFunctionArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "Input": "{\"action\":\"START\",\"window\":\"afternoon\"}"
+        }
+      }
+    },
+    "NatStopPmSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-nat-stop-pm",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": "cron(40 15 ? * MON-FRI *)",
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "StartDate": {"Ref": "PeriodStart"},
+        "EndDate": {"Ref": "PeriodEnd"},
+        "Target": {
+          "Arn": {"Ref": "ControlFunctionArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "Input": "{\"action\":\"STOP\",\"window\":\"afternoon\"}"
+        }
+      }
+    },
+    "NatStartAmSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-nat-start-am",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": "cron(55 8 ? * MON-FRI *)",
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "StartDate": {"Ref": "PeriodStart"},
+        "EndDate": {"Ref": "PeriodEnd"},
+        "Target": {
+          "Arn": {"Ref": "ControlFunctionArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "Input": "{\"action\":\"START\",\"window\":\"morning\"}"
+        }
+      }
+    },
+    "NatStopAmSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-nat-stop-am",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": "cron(25 9 ? * MON-FRI *)",
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "StartDate": {"Ref": "PeriodStart"},
+        "EndDate": {"Ref": "PeriodEnd"},
+        "Target": {
+          "Arn": {"Ref": "ControlFunctionArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "Input": "{\"action\":\"STOP\",\"window\":\"morning\"}"
+        }
+      }
+    },
+    "Entry1522Schedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-entry-1522",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": "cron(22 15 ? * MON-FRI *)",
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "StartDate": {"Ref": "PeriodStart"},
+        "EndDate": {"Ref": "PeriodEnd"},
+        "Target": {
+          "Arn": {"Ref": "LiveClusterArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 180, "MaximumRetryAttempts": 0},
+          "EcsParameters": {
+            "TaskDefinitionArn": {"Ref": "ClosingLiveTaskDefinition"},
+            "LaunchType": "FARGATE",
+            "NetworkConfiguration": {"AwsvpcConfiguration": {"AssignPublicIp": "DISABLED", "Subnets": {"Ref": "SubnetIds"}, "SecurityGroups": {"Ref": "SecurityGroupIds"}}}
+          },
+          "Input": {"Fn::Sub": "{\"containerOverrides\":[{\"name\":\"stock-automation-live\",\"command\":[\"live-closing-run\",\"--approval-id\",\"${ApprovalId}\",\"--phase\",\"ENTRY_1522\"]}]}"}
+        }
+      }
+    },
+    "Reconcile1531Schedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-reconcile-1531",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": "cron(31 15 ? * MON-FRI *)",
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "StartDate": {"Ref": "PeriodStart"},
+        "EndDate": {"Ref": "PeriodEnd"},
+        "Target": {
+          "Arn": {"Ref": "LiveClusterArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "EcsParameters": {
+            "TaskDefinitionArn": {"Ref": "ClosingLiveTaskDefinition"},
+            "LaunchType": "FARGATE",
+            "NetworkConfiguration": {"AwsvpcConfiguration": {"AssignPublicIp": "DISABLED", "Subnets": {"Ref": "SubnetIds"}, "SecurityGroups": {"Ref": "SecurityGroupIds"}}}
+          },
+          "Input": {"Fn::Sub": "{\"containerOverrides\":[{\"name\":\"stock-automation-live\",\"command\":[\"live-closing-run\",\"--approval-id\",\"${ApprovalId}\",\"--phase\",\"RECONCILE_1531\"]}]}"}
+        }
+      }
+    },
+    "Exit0910Schedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-exit-0910",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": "cron(10 9 ? * MON-FRI *)",
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "StartDate": {"Ref": "PeriodStart"},
+        "EndDate": {"Ref": "PeriodEnd"},
+        "Target": {
+          "Arn": {"Ref": "LiveClusterArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 300, "MaximumRetryAttempts": 0},
+          "EcsParameters": {
+            "TaskDefinitionArn": {"Ref": "ClosingLiveTaskDefinition"},
+            "LaunchType": "FARGATE",
+            "NetworkConfiguration": {"AwsvpcConfiguration": {"AssignPublicIp": "DISABLED", "Subnets": {"Ref": "SubnetIds"}, "SecurityGroups": {"Ref": "SecurityGroupIds"}}}
+          },
+          "Input": {"Fn::Sub": "{\"containerOverrides\":[{\"name\":\"stock-automation-live\",\"command\":[\"live-closing-run\",\"--approval-id\",\"${ApprovalId}\",\"--phase\",\"EXIT_0910\"]}]}"}
+        }
+      }
+    },
+    "PeriodEndKillSwitchSchedule": {
+      "Type": "AWS::Scheduler::Schedule",
+      "Properties": {
+        "Name": "stock-live-closing-period-end-kill-switch",
+        "State": {"Ref": "ScheduleState"},
+        "FlexibleTimeWindow": {"Mode": "OFF"},
+        "ScheduleExpression": {"Fn::Sub": "at(${KillSwitchBackstopAt})"},
+        "ScheduleExpressionTimezone": "Asia/Seoul",
+        "Target": {
+          "Arn": {"Ref": "LiveClusterArn"},
+          "RoleArn": {"Fn::GetAtt": ["SchedulerRole", "Arn"]},
+          "RetryPolicy": {"MaximumEventAgeInSeconds": 3000, "MaximumRetryAttempts": 3},
+          "EcsParameters": {
+            "TaskDefinitionArn": {"Ref": "LiveTaskDefinitionArn"},
+            "LaunchType": "FARGATE",
+            "NetworkConfiguration": {"AwsvpcConfiguration": {"AssignPublicIp": "DISABLED", "Subnets": {"Ref": "SubnetIds"}, "SecurityGroups": {"Ref": "SecurityGroupIds"}}}
+          },
+          "Input": {"Fn::Sub": "{\"containerOverrides\":[{\"name\":\"stock-automation-live\",\"command\":[\"live-kill-switch\",\"--state\",\"ON\",\"--account-alias\",\"${ApprovedAccountAlias}\"]}]}"}
+        }
+      }
+    }
+  }
+}

@@ -22,6 +22,7 @@ TEMPLATE_NAMES = (
     "paper-app-iam-bootstrap.yaml", "paper-control.yaml", "paper-timer-verification.yaml",
     "paper-web-dashboard.yaml", "paper-worker-verification.yaml", "paper-one-session-pilot.yaml",
     "paper-five-session-batch.yaml", "live-locked.yaml", "live-broker-test.yaml",
+    "live-closing.yaml",
 )
 
 

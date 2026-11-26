@@ -158,6 +158,32 @@ def build_parser() -> argparse.ArgumentParser:
     plan_run.add_argument("--plan-id", required=True)
     plan_run.add_argument("--confirm", required=True)
     plan_run.add_argument("--table")
+    closing_build = sub.add_parser(
+        "live-closing-build",
+        help="print one period-approved small-cap live closing-bet plan and SHA-256 (no AWS calls)",
+    )
+    closing_build.add_argument("--account-alias", required=True)
+    closing_build.add_argument("--dates", required=True, help="comma-separated KST trading dates YYYY-MM-DD")
+    closing_build.add_argument("--rule-version")
+    closing_build.add_argument("--max-order-amount", type=int)
+    closing_build.add_argument("--max-total-exposure", type=int)
+    closing_build.add_argument("--max-daily-loss", type=int)
+    closing_build.add_argument("--max-cumulative-loss", type=int)
+    closing_build.add_argument("--max-consecutive-losses", type=int)
+    closing_approve = sub.add_parser(
+        "live-closing-approve",
+        help="store a SHA-256 confirmed period approval for live closing-bet (does not order)",
+    )
+    closing_approve.add_argument("--approval-json", required=True)
+    closing_approve.add_argument("--confirm", required=True)
+    closing_approve.add_argument("--table")
+    closing_run = sub.add_parser(
+        "live-closing-run",
+        help="execute one bounded live closing-bet phase (ENTRY_1522, RECONCILE_1531, EXIT_0910)",
+    )
+    closing_run.add_argument("--approval-id", required=True)
+    closing_run.add_argument("--phase", choices=("ENTRY_1522", "RECONCILE_1531", "EXIT_0910"), required=True)
+    closing_run.add_argument("--table")
     return parser
 
 
@@ -205,6 +231,9 @@ def main(argv: list[str] | None = None) -> int:
             "live-plan-build": live_cli.plan_build,
             "live-plan-approve": live_cli.plan_approve,
             "live-plan-run": live_cli.plan_run,
+            "live-closing-build": live_cli.closing_build,
+            "live-closing-approve": live_cli.closing_approve,
+            "live-closing-run": live_cli.closing_run,
         }
         return handlers[args.command](args)
     if args.command in {"backtest", "tune"}:
