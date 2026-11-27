@@ -287,6 +287,34 @@ python -m compileall -q src tests
 
 최근 5개 기록만 이 절에 유지한다. 이전 기록은 원문 그대로 [보관 파일](docs/운영%20검증/공동_인수인계_세션기록_보관.md)로 옮겼다.
 
+### 2026-11-27 12:05 KST — PC-D / Claude → PC-C / pull 검토, 모의 원장 기록 커밋(코드 변경 없음)
+
+- 작업 PC alias: `PC-D` (Claude)
+- 작업 경로: `D:\Test`
+- 요청 목표: `git pull`(`b078407 → 700c241` fast-forward, 충돌 없음) 변경 검토, 11/27 오전 텔레그램 `09:45 준비 검사` `BLOCKED_OR_FAILED` 알림 원인 확인, 로컬 문서 커밋(push는 사용자)
+- 완료한 작업:
+  - pull 코드 검증: 임시 venv(`tools/requirements.txt` 설치)에서 `PYTHONPATH=src python -m unittest discover -s tests` → **594개 OK(skip 2)**. 시스템 Python만으로는 `boto3`·`botocore`·`keyring` 부재로 import 오류 9건(환경 문제).
+  - `paper_batch.py` 11/25 reconciled-halt 경로 검토: 1회차(11/26) GATE에서만 사용, 11/27 2회차 GATE는 기존 `completed()` 경로. 결함 미발견.
+  - 11/27 GATE 차단 원인은 PC-D에 AWS CLI·`runtime/` 배치 계획이 없어 **미확인**. 텔레그램 `원인:` 줄 또는 PC-C `paper_operations.py status`가 필요.
+  - AI 모의 단타 원장(내부 가상 장부, 20만 원 구간) 11/03~11/17 기록과 분석 보고서, 작업지시·명세 문서 커밋. 20만 원 구간 누적 +650원·현금 168,950원(루닛 2주 보유) 계산 일치 확인.
+- 변경 파일:
+  - `docs/실시간 데이터 확인/실시간_모의투자_현재본.md`
+  - `docs/프로그램 설계/추천_이벤트_현재본.csv`
+  - `reference/종가베팅_거래기록_현재본.xlsx`
+  - `docs/실시간 데이터 확인/2026-11-03~11-17_*_korean-stock-analysis.md` 9개, `docs/종가배팅/2026-11-11_1520_korean-stock-analysis.md`
+  - `docs/운영 검증/2026-11-09_PC-C_작업지시_종가배팅_기준완화.md`
+  - `docs/프로그램 설계/구글앱스_실시간추천_공식명세.md`
+  - `Codex_세션간_공동_인수인계.md`, `docs/운영 검증/공동_인수인계_세션기록_보관.md`
+- 추가·변경 테스트: 없음
+- 전체 테스트 결과: 594개 OK(skip 2), 이번 실행(PC-D, Python 3.13.7 임시 venv)
+- 수동 검증 결과: 원장 손익·현금 합계 대조
+- 실패·미확인 사항: 11/27 GATE 차단 원인 코드 미확인. `docs/프로그램 설계/2026-11-12_계산식_검토후속_할일.md`는 pull된 `docs/운영 검증/` 동일 문서와 줄바꿈만 달라 커밋하지 않고 로컬에 남김(삭제 안 함).
+- 남은 위험: GATE 차단으로 배치 신규 진입 HALT 상태일 수 있음. CSV 129행 빈 줄, NXT 열 `N`/`TRUE`·`FALSE` 혼용, 11/11 기록의 "CSV 후속 작성 예정" 문구가 실제와 다름(기록 원문 유지, 미수정).
+- 실거래 상태: `비활성화 / 비상정지 ON / 실제 주문 없음` (기록 기준, 이번 세션 AWS 미조회)
+- 다음 Codex의 첫 작업: PC-C에서 `stock-paper-operator` 재로그인 후 `paper_operations.py status --batch-plan runtime/paper-batch-plan-20261125-v032.json`으로 11/26 회차와 11/27 GATE 원인 확인. 재실행·HALT 해제 금지.
+- 사용자에게 확인받을 사항: 텔레그램 알림 원인 코드, 중복 로컬 문서 삭제 여부
+- 전달 파일 버전 또는 복사시각: `2026-11-27 12:05 KST`
+
 ### 2026-11-26 20:25 KST — PC-C → PC-C / PC-D
 
 - 작업 PC alias: `PC-C`
@@ -382,40 +410,6 @@ python -m compileall -q src tests
 - 다음 Codex의 첫 작업: `11/26` `09:45` `GATE` 및 `14:50~15:20` 첫 회차 실행 결과를 `paper_operations.py status --batch-plan runtime/paper-batch-plan-20261125-v032.json` 및 텔레그램 알림으로 확인한다.
 - 사용자에게 확인받을 사항: 로컬 커밋들의 `origin/main` 푸시 여부
 - 전달 파일 버전 또는 복사시각: `2026-11-25 19:40 KST`
-
-### 2026-11-13 16:10 KST — PC-C → PC-C / PC-D
-
-- 작업 PC alias: `PC-C`
-- 작업 경로: `C:\Test`
-- 요청 목표: `11/13` 오후 텔레그램 실패 알림 원인 규명, 키움 모의투자 시크릿 갱신 도구(`--update-kiwoom-demo`) 추가, 과거 24개 스냅샷 기반 계산식 전수 진단
-- 완료한 작업:
-  - **1. `11/13` 14:50 `SCAN_1450` 실패(`HALT`) 원인 규명**:
-    - CloudWatch 로그(`/stock-automation/paper`) 및 DynamoDB `CONTROL#RUN#SCAN_1450` 확인 결과, `14:50:04.64` 시작 후 `0.66초` 만에 첫 키움 OAuth 토큰 요청에서 `InvalidCredentialsError` 발생 → 안전장치에 의해 `HALT: NEW_ENTRIES_HALTED` 기록 및 `15:10`·`15:20`·`15:50` 자동 차단(보유 포지션 0, 현금 `200,000원` 유지).
-    - Secrets Manager 메타데이터(`DescribeSecret`, 비밀값 미조회) 확인 결과 `stock-automation-paper/kiwoom-demo-ow4CYm` 최초 등록일이 정확히 1개월 전인 `2026-10-13 22:47 KST`여서 만 30일(`11/12`) 경과 후 모의투자/앱키 만료로 인한 인증 거부임을 확인.
-  - **2. 키움 모의 시크릿 단독 갱신 옵션(`--update-kiwoom-demo`) 추가**:
-    - `stock-automation/tools/upload_paper_secrets.py`에 `--update-kiwoom-demo` 플래그 및 `update_kiwoom_demo()` 추가 (기존 ARN을 유지한 채 `stock-automation-paper/kiwoom-demo`에 새 `app_key_mock`/`app_secret_mock`만 `put_secret_value`로 숨김 입력 갱신).
-    - `StrategyConfig`(`config.py`)에 `min_price: int = 1_000`을 명시하고 `aws_runtime.py`의 사전 가격 필터 상한을 `strategy_defaults.preferred_max_price`(`50,000`)로 연결.
-  - **3. 전체 스냅샷(24개, 시세 914건) 기반 계산식 전수 진단 완료 (내일 구현 예정)**:
-    - 하드 필터: `minimum_close_strength = 0.62`는 적정(`0.55`로 낮춰도 추가 통과 일반주 0건), `maximum_ma5_distance_pct = 8.0%`는 정배열 돌파주(`11/11 030530 원익홀딩스 +7.75%`)를 탈락시키므로 `11.0%` 수준 완화 필요.
-    - 점수 계산식 왜곡 3건 확인: ① `five_min_volume_ratio`가 미완성 마지막 5분봉을 포함해 직전 50분 돌파 구간과 비교하여 오후 돌파 후 눌림 종목(`11/12 267850 아시아나IDT 59.16점`)에 `0점` 부여, ② `last_hour_return_pct`가 `+4.0%` 초과 시 즉시 `0점`으로 떨어지는 절벽 구조, ③ `breakout_holds`가 직전 100분 최고가를 요구해 전체 914건 중 `4.7%`만 `True`.
-    - `origin/feature/closing-v0.4`의 `STOP_TOO_WIDE` ATR 하드 필터는 5만 원 이하 종목 235건 중 `58.3%`(137건)를 탈락시키므로 도입 제외, `v0.5`의 `FULL`/`CONDITIONAL` 등급 분리는 선별 검토.
-- 변경 파일:
-  - `stock-automation/src/stock_automation/config.py`
-  - `stock-automation/src/stock_automation/aws_runtime.py`
-  - `stock-automation/tools/upload_paper_secrets.py`
-  - `stock-automation/tests/test_paper_secret_upload.py`
-  - `Codex_세션간_공동_인수인계.md`
-  - `docs/운영 검증/공동_인수인계_세션기록_보관.md`
-- 추가·변경 테스트:
-  - `tests/test_paper_secret_upload.py`: `test_update_kiwoom_demo_puts_secret_value_without_touching_other_secrets` 등 추가 (10개 통과)
-- 전체 테스트 결과: `python -m unittest discover -s stock-automation/tests -v` → **583개 실행, 583개 통과 (`OK, skipped=2`)**, `compileall` 및 `git diff --check` 통과
-- 수동 검증 결과: AWS CloudWatch/DynamoDB/SecretsManager 메타데이터 읽기 조사 완료
-- 실패·미확인 사항: 사용자 키움 모의투자 재신청 및 `--update-kiwoom-demo` 실행 대기
-- 남은 위험: 키움 모의투자 재신청 및 새 모의 App Key/Secret 갱신 전까지는 키움 모의 API 호출이 실패하므로, 시크릿 갱신 및 계산식 보완 후 새 batch를 무장해야 함.
-- 실거래 상태: `비활성화 / 비상정지 ON / 실제 주문 없음`
-- 다음 Codex의 첫 작업: 내일 세션에서 위 계산식 4가지 보완(`maximum_ma5_distance_pct`, `five_min_volume_ratio`, `last_hour_return_pct`, `breakout_holds`)을 구현·검증하고, 사용자 키움 모의키 갱신 확인 후 새 모의 이미지 및 batch를 준비한다.
-- 사용자에게 확인받을 사항: 키움 모의투자 재신청 및 `upload_paper_secrets.py --update-kiwoom-demo` 완료 여부
-- 전달 파일 버전 또는 복사시각: `2026-11-13 16:10 KST`
 
 ## 11. 다른 PC에서 이 PC로 돌아올 때 사용할 프롬프트
 
